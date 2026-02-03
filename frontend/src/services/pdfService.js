@@ -14,9 +14,10 @@ export const pdfService = {
   
   getPdfsGroupedByZip: () => api.get('/pdfs/grouped').then(res => res.data.data),
   
-  uploadPdf: (file) => {
+  uploadPdf: (file, layoutType = 'REFLOWABLE') => {
     const formData = new FormData();
     formData.append('file', file);
+    formData.append('layoutType', layoutType);
     return api.post('/pdfs/upload', formData, {
       headers: { 'Content-Type': 'multipart/form-data' }
     }).then(res => res.data.data);

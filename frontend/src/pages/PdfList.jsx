@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { pdfService } from '../services/pdfService';
+import api from '../services/api';
 import { HiOutlineDocument, HiOutlineCloudUpload, HiOutlineTrash, HiOutlinePlay } from 'react-icons/hi';
 
 const PdfList = () => {
@@ -123,6 +124,9 @@ const PdfList = () => {
                   Type
                 </th>
                 <th style={{ padding: '16px 24px', textAlign: 'center', fontWeight: '600', fontSize: '14px', color: '#212121', borderBottom: '2px solid #e0e0e0' }}>
+                  Layout
+                </th>
+                <th style={{ padding: '16px 24px', textAlign: 'center', fontWeight: '600', fontSize: '14px', color: '#212121', borderBottom: '2px solid #e0e0e0' }}>
                   Size
                 </th>
                 <th style={{ padding: '16px 24px', textAlign: 'left', fontWeight: '600', fontSize: '14px', color: '#212121', borderBottom: '2px solid #e0e0e0' }}>
@@ -227,6 +231,20 @@ const PdfList = () => {
                         {pdf.documentType || 'OTHER'}
                       </span>
                     </td>
+                    <td style={{ padding: '16px 24px', textAlign: 'center' }}>
+                      <span style={{
+                        display: 'inline-block',
+                        padding: '4px 8px',
+                        borderRadius: '4px',
+                        backgroundColor: pdf.layoutType === 'FIXED_LAYOUT' ? '#f3e5f5' : '#e8f5e9',
+                        color: pdf.layoutType === 'FIXED_LAYOUT' ? '#7b1fa2' : '#2e7d32',
+                        fontSize: '11px',
+                        fontWeight: 'bold',
+                        border: `1px solid ${pdf.layoutType === 'FIXED_LAYOUT' ? '#7b1fa2' : '#2e7d32'}40`
+                      }}>
+                        {pdf.layoutType === 'FIXED_LAYOUT' ? 'FXL' : 'REFLOW'}
+                      </span>
+                    </td>
                     <td style={{ padding: '16px 24px', textAlign: 'center', fontWeight: '500', color: '#212121' }}>
                       {formatFileSize(pdf.fileSize)}
                     </td>
@@ -240,9 +258,21 @@ const PdfList = () => {
                       })}
                     </td>
                     <td style={{ padding: '16px 24px', textAlign: 'center' }}>
-                      <div style={{ display: 'flex', gap: '8px', justifyContent: 'center' }}>
+                      <div style={{ display: 'flex', gap: '8px', justifyContent: 'center', flexWrap: 'wrap' }}>
                         <button
-                          onClick={() => navigate(`/chapter-plan/${pdf.id}`)}
+                          onClick={async () => {
+                            if (pdf.layoutType === 'FIXED_LAYOUT') {
+                              try {
+                                await api.post(`/kitaboo/process/${pdf.id}`, {}, { timeout: 15000 });
+                                navigate('/conversions');
+                              } catch (err) {
+                                console.error('Failed to start FXL conversion:', err);
+                                setError(err.response?.data?.message || err.message || 'Failed to start FXL conversion');
+                              }
+                            } else {
+                              navigate(`/chapter-plan/${pdf.id}`);
+                            }
+                          }}
                           className="btn btn-success"
                           style={{
                             padding: '8px 16px',
@@ -252,7 +282,7 @@ const PdfList = () => {
                             gap: '6px',
                             borderRadius: '6px'
                           }}
-                          title="Plan chapters and convert"
+                          title={pdf.layoutType === 'FIXED_LAYOUT' ? 'Start FXL conversion (job runs on Conversions page)' : 'Plan chapters and convert'}
                         >
                           <HiOutlinePlay size={16} />
                           Convert

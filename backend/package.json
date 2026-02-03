@@ -8,7 +8,8 @@
     "start": "node server.js",
     "dev": "nodemon server.js",
     "stop-port": "powershell -ExecutionPolicy Bypass -File ./stop-port.ps1",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "install-all": "node scripts/run-install-all.cjs"
   },
   "keywords": [
     "pdf",
@@ -50,5 +51,8 @@
   },
   "devDependencies": {
     "nodemon": "^3.0.2"
+  },
+  "optionalDependencies": {
+    "string-similarity": "^4.0.4"
   }
 }

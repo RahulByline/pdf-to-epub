@@ -41,16 +41,16 @@ export class PdfDocumentModel {
       `INSERT INTO pdf_documents (
         file_name, original_file_name, file_path, file_size, total_pages,
         document_type, page_quality, has_tables, has_formulas, has_multi_column,
-        scanned_pages_count, digital_pages_count, analysis_metadata,
+        scanned_pages_count, digital_pages_count, analysis_metadata, layout_type,
         zip_file_name, zip_file_group_id, audio_file_path, audio_file_name, audio_synced
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         pdfData.fileName, pdfData.originalFileName, pdfData.filePath, pdfData.fileSize,
         pdfData.totalPages, pdfData.documentType || null, pdfData.pageQuality || null,
         pdfData.hasTables || false, pdfData.hasFormulas || false, pdfData.hasMultiColumn || false,
         pdfData.scannedPagesCount || 0, pdfData.digitalPagesCount || 0,
-        pdfData.analysisMetadata || null, pdfData.zipFileName || null,
-        pdfData.zipFileGroupId || null, pdfData.audioFilePath || null,
+        pdfData.analysisMetadata || null, pdfData.layoutType || 'REFLOWABLE',
+        pdfData.zipFileName || null, pdfData.zipFileGroupId || null, pdfData.audioFilePath || null,
         pdfData.audioFileName || null, pdfData.audioSynced || false
       ]
     );
@@ -87,6 +87,7 @@ export class PdfDocumentModel {
       scanned_pages_count: pdfData.scannedPagesCount,
       digital_pages_count: pdfData.digitalPagesCount,
       analysis_metadata: pdfData.analysisMetadata,
+      layout_type: pdfData.layoutType,
       zip_file_name: pdfData.zipFileName,
       zip_file_group_id: pdfData.zipFileGroupId,
       audio_file_path: pdfData.audioFilePath,

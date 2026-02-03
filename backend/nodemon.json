@@ -11,6 +11,8 @@
     "package-lock.json"
   ],
   "ext": "js,json",
-  "exec": "node server.js"
+  "exec": "node server.js",
+  "signal": "SIGTERM",
+  "delay": "2000"
 }
 

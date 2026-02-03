@@ -24,37 +24,65 @@
  */
 
 /**
+ * Normalize fragments for SMIL: monotonic clipBegin, min duration (200ms), optional anticipatory offset.
+ * Kitaboo-style: prevents flicker (min 200ms) and ensures clipBegin always increases.
+ * @param {Array} fragments - [{id, startTime, endTime}]
+ * @param {Object} options - { minDurationSec: 0.2, anticipatoryOffsetSec: 0 }
+ * @returns {Array} Normalized fragments
+ */
+export function normalizeFragmentsForSmil(fragments, options = {}) {
+  const { minDurationSec = 0.2, anticipatoryOffsetSec = 0 } = options;
+  const raw = (fragments || []).filter((f) => {
+    const s = f?.startTime != null ? parseFloat(f.startTime) : NaN;
+    const e = f?.endTime != null ? parseFloat(f.endTime) : NaN;
+    return f?.id != null && !Number.isNaN(s) && !Number.isNaN(e);
+  });
+  const out = [];
+  let prevEnd = 0;
+  for (const f of raw) {
+    let start = Math.max(parseFloat(f.startTime), prevEnd);
+    let end = Math.max(parseFloat(f.endTime), start + minDurationSec);
+    if (end - start < minDurationSec) end = start + minDurationSec;
+    out.push({ ...f, startTime: Number(start.toFixed(3)), endTime: Number(end.toFixed(3)) });
+    prevEnd = end;
+  }
+  return out;
+}
+
+/**
  * Generate SMIL content from transcript JSON
- * 
+ * Enforces: clipBegin always increases, min duration 200ms, optional anticipatory offset (Kitaboo-style).
+ *
  * @param {Object} transcript - Transcript JSON data
  * @param {string} xhtmlFileName - Name of XHTML file (e.g., "page_1.xhtml")
  * @param {string} audioFileName - Name of audio file (e.g., "audio.mp3")
- * @param {Object} options - Additional options
+ * @param {Object} options - Additional options { minDurationSec: 0.2, anticipatoryOffsetSec: 0.05 }
  * @returns {string} SMIL XML content
  */
 export function generateSMILFromTranscript(transcript, xhtmlFileName, audioFileName, options = {}) {
   const {
     namespace = 'http://www.w3.org/2001/SMIL20/',
-    epubNamespace = 'http://www.idpf.org/2007/ops'
+    epubNamespace = 'http://www.idpf.org/2007/ops',
+    minDurationSec = 0.2,
+    anticipatoryOffsetSec = 0
   } = options;
 
   if (!transcript || !transcript.fragments || transcript.fragments.length === 0) {
     throw new Error('Transcript must have fragments array');
   }
 
-  // Build sequence of parallel elements
-  const parElements = transcript.fragments
-    .filter(fragment => {
-      // Only include fragments with valid timings
-      return fragment.startTime !== undefined && 
-             fragment.endTime !== undefined &&
-             fragment.startTime >= 0 &&
-             fragment.endTime > fragment.startTime;
-    })
+  const normalized = normalizeFragmentsForSmil(transcript.fragments, { minDurationSec, anticipatoryOffsetSec });
+
+  // Build sequence of parallel elements (clipBegin always increases, min 200ms per par)
+  const parElements = normalized
+    .filter(f => (f.endTime - f.startTime) >= minDurationSec)
     .map(fragment => {
-      // Format timings as SMIL time values (seconds with 's' suffix)
-      const clipBegin = `${fragment.startTime.toFixed(3)}s`;
-      const clipEnd = `${fragment.endTime.toFixed(3)}s`;
+      const start = fragment.startTime;
+      const end = fragment.endTime;
+      const clipBeginSec = Math.max(0, start - (anticipatoryOffsetSec || 0));
+      const clipEndSec = end;
+      const clipBegin = `${clipBeginSec.toFixed(3)}s`;
+      const clipEnd = `${Math.max(clipBeginSec + 0.001, clipEndSec).toFixed(3)}s`;
 
       return `      <par>
         <text src="${xhtmlFileName}#${fragment.id}"/>

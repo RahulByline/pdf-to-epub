@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { conversionService } from '../services/conversionService';
 import { pdfService } from '../services/pdfService';
+import api from '../services/api';
 import { HiOutlineViewGrid, HiOutlineViewList, HiOutlineAdjustments, HiOutlineTrash, HiOutlinePhotograph } from 'react-icons/hi';
 import { useNavigate } from 'react-router-dom';
 
@@ -23,33 +24,47 @@ const Conversions = () => {
       try {
         let data = [];
         if (statusFilter === 'all') {
-          // Load all conversions from different statuses
-          const [pending, inProgress, completed, failed, cancelled] = await Promise.all([
+          const [pending, inProgress, completed, failed, cancelled, fxlJobsRes] = await Promise.all([
             conversionService.getConversionsByStatus('PENDING').catch(() => []),
             conversionService.getConversionsByStatus('IN_PROGRESS').catch(() => []),
             conversionService.getConversionsByStatus('COMPLETED').catch(() => []),
             conversionService.getConversionsByStatus('FAILED').catch(() => []),
-            conversionService.getConversionsByStatus('CANCELLED').catch(() => [])
+            conversionService.getConversionsByStatus('CANCELLED').catch(() => []),
+            api.get('/kitaboo/jobs').then(r => r.data?.data ?? r.data ?? []).catch(() => [])
           ]);
-          data = [...pending, ...inProgress, ...completed, ...failed, ...cancelled];
-          // Sort by creation date, newest first
-          data.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+          const reflowable = [...pending, ...inProgress, ...completed, ...failed, ...cancelled].map(j => ({ ...j, jobType: 'REFLOW' }));
+          const fxl = (Array.isArray(fxlJobsRes) ? fxlJobsRes : []).map(j => ({
+            ...j,
+            jobType: 'FXL',
+            pdfDocumentId: j.pdfDocumentId ?? j.pdfId
+          }));
+          data = [...reflowable, ...fxl];
+          const statusOrder = { IN_PROGRESS: 0, PENDING: 1, COMPLETED: 2, FAILED: 3, CANCELLED: 4, REVIEW_REQUIRED: 5 };
+          data.sort((a, b) => {
+            const orderA = statusOrder[a.status] ?? 6;
+            const orderB = statusOrder[b.status] ?? 6;
+            if (orderA !== orderB) return orderA - orderB;
+            return new Date(b.createdAt) - new Date(a.createdAt);
+          });
         } else {
-          data = await conversionService.getConversionsByStatus(statusFilter);
+          const reflowable = await conversionService.getConversionsByStatus(statusFilter);
+          const fxlRes = await api.get('/kitaboo/jobs').then(r => r.data?.data ?? r.data ?? []).catch(() => []);
+          const fxl = (Array.isArray(fxlRes) ? fxlRes : []).filter(j => j.status === statusFilter).map(j => ({ ...j, jobType: 'FXL', pdfDocumentId: j.pdfDocumentId ?? j.pdfId }));
+          data = [...reflowable.map(j => ({ ...j, jobType: 'REFLOW' })), ...fxl];
+          data.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
         }
 
         if (!isMounted) return;
 
         setConversions(data);
-        
-        // Build thumbnail map for all unique PDF IDs
-        const pdfIds = [...new Set(data.map(job => job.pdfDocumentId))];
+
+        const pdfIds = [...new Set(data.map(job => job.pdfDocumentId ?? job.pdfId))];
         const thumbnailMap = {};
         pdfIds.forEach(pdfId => {
-          thumbnailMap[pdfId] = `/api/pdfs/${pdfId}/thumbnail`;
+          if (pdfId != null) thumbnailMap[pdfId] = `/api/pdfs/${pdfId}/thumbnail`;
         });
         setPdfThumbnails(thumbnailMap);
-        
+
         if (!isMounted) return;
         setLoading(false);
       } catch (err) {
@@ -80,27 +95,36 @@ const Conversions = () => {
     try {
       let data = [];
       if (statusFilter === 'all') {
-        // Load all conversions from different statuses
-        const [pending, inProgress, completed, failed, cancelled] = await Promise.all([
+        const [pending, inProgress, completed, failed, cancelled, fxlJobsRes] = await Promise.all([
           conversionService.getConversionsByStatus('PENDING').catch(() => []),
           conversionService.getConversionsByStatus('IN_PROGRESS').catch(() => []),
           conversionService.getConversionsByStatus('COMPLETED').catch(() => []),
           conversionService.getConversionsByStatus('FAILED').catch(() => []),
-          conversionService.getConversionsByStatus('CANCELLED').catch(() => [])
+          conversionService.getConversionsByStatus('CANCELLED').catch(() => []),
+          api.get('/kitaboo/jobs').then(r => r.data?.data ?? r.data ?? []).catch(() => [])
         ]);
-        data = [...pending, ...inProgress, ...completed, ...failed, ...cancelled];
-        // Sort by creation date, newest first
-        data.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+        const reflowable = [...pending, ...inProgress, ...completed, ...failed, ...cancelled].map(j => ({ ...j, jobType: 'REFLOW' }));
+        const fxl = (Array.isArray(fxlJobsRes) ? fxlJobsRes : []).map(j => ({ ...j, jobType: 'FXL', pdfDocumentId: j.pdfDocumentId ?? j.pdfId }));
+        data = [...reflowable, ...fxl];
+        const statusOrder = { IN_PROGRESS: 0, PENDING: 1, COMPLETED: 2, FAILED: 3, CANCELLED: 4, REVIEW_REQUIRED: 5 };
+        data.sort((a, b) => {
+          const orderA = statusOrder[a.status] ?? 6;
+          const orderB = statusOrder[b.status] ?? 6;
+          if (orderA !== orderB) return orderA - orderB;
+          return new Date(b.createdAt) - new Date(a.createdAt);
+        });
       } else {
-        data = await conversionService.getConversionsByStatus(statusFilter);
+        const reflowable = await conversionService.getConversionsByStatus(statusFilter);
+        const fxlRes = await api.get('/kitaboo/jobs').then(r => r.data?.data ?? r.data ?? []).catch(() => []);
+        const fxl = (Array.isArray(fxlRes) ? fxlRes : []).filter(j => j.status === statusFilter).map(j => ({ ...j, jobType: 'FXL', pdfDocumentId: j.pdfDocumentId ?? j.pdfId }));
+        data = [...reflowable.map(j => ({ ...j, jobType: 'REFLOW' })), ...fxl];
+        data.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
       }
       setConversions(data);
-      
-      // Build thumbnail map for all unique PDF IDs
-      const pdfIds = [...new Set(data.map(job => job.pdfDocumentId))];
+      const pdfIds = [...new Set(data.map(job => job.pdfDocumentId ?? job.pdfId))];
       const thumbnailMap = {};
       pdfIds.forEach(pdfId => {
-        thumbnailMap[pdfId] = `/api/pdfs/${pdfId}/thumbnail`;
+        if (pdfId != null) thumbnailMap[pdfId] = `/api/pdfs/${pdfId}/thumbnail`;
       });
       setPdfThumbnails(thumbnailMap);
     } catch (err) {
@@ -310,6 +334,41 @@ const Conversions = () => {
 
       {error && <div className="error">{error}</div>}
 
+      {conversions.filter(j => j.status === 'IN_PROGRESS' || j.status === 'PENDING').length > 0 && (
+        <div
+          className="conversions-running-banner"
+          style={{
+            marginBottom: '20px',
+            padding: '14px 20px',
+            background: 'linear-gradient(135deg, #e3f2fd 0%, #bbdefb 100%)',
+            border: '1px solid #90caf9',
+            borderRadius: '10px',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '12px',
+            fontSize: '15px',
+            fontWeight: '600',
+            color: '#1565c0'
+          }}
+        >
+          <span
+            className="conversions-running-dot"
+            style={{
+              width: '12px',
+              height: '12px',
+              borderRadius: '50%',
+              backgroundColor: '#1976d2',
+              animation: 'pulse-running 1.2s ease-in-out infinite'
+            }}
+          />
+          <span>
+            {conversions.filter(j => j.status === 'IN_PROGRESS').length > 0
+              ? `${conversions.filter(j => j.status === 'IN_PROGRESS').length} conversion job(s) running`
+              : `${conversions.filter(j => j.status === 'PENDING').length} conversion job(s) waiting to start`}
+          </span>
+        </div>
+      )}
+
       {conversions.length === 0 ? (
         <div className="card" style={{ textAlign: 'center', padding: '40px' }}>
           <p style={{ color: '#666', fontSize: '16px' }}>No conversions found</p>
@@ -317,7 +376,15 @@ const Conversions = () => {
       ) : viewMode === 'card' ? (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(350px, 1fr))', gap: '20px' }}>
           {conversions.map(job => (
-            <div key={job.id} className="card conversion-card">
+            <div
+              key={job.id}
+              className={`card conversion-card ${job.status === 'IN_PROGRESS' ? 'conversion-card-running' : ''}`}
+              style={
+                job.status === 'IN_PROGRESS'
+                  ? { borderLeft: '4px solid #1976d2', position: 'relative' }
+                  : undefined
+              }
+            >
               {/* PDF Thumbnail */}
               <div style={{ 
                 marginBottom: '16px', 
@@ -332,8 +399,8 @@ const Conversions = () => {
                 border: '1px solid #e0e0e0'
               }}>
                 <img 
-                  src={`/api/pdfs/${job.pdfDocumentId}/thumbnail`}
-                  alt={`PDF ${job.pdfDocumentId} preview`}
+                  src={`/api/pdfs/${job.pdfDocumentId ?? job.pdfId}/thumbnail`}
+                  alt={`PDF ${job.pdfDocumentId ?? job.pdfId} preview`}
                   style={{ 
                     width: '100%', 
                     height: '100%', 
@@ -365,17 +432,26 @@ const Conversions = () => {
 
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '16px' }}>
                 <div>
-                  <h3 style={{ margin: 0, fontSize: '18px', fontWeight: '600', color: '#212121' }}>
+                  <h3 style={{ margin: 0, fontSize: '18px', fontWeight: '600', color: '#212121', display: 'flex', alignItems: 'center', gap: '8px' }}>
                     Job #{job.id}
+                    <span style={{ fontSize: '11px', fontWeight: '600', color: job.jobType === 'FXL' ? '#7b1fa2' : '#2e7d32', background: job.jobType === 'FXL' ? '#f3e5f5' : '#e8f5e9', padding: '2px 8px', borderRadius: '6px' }}>
+                      {job.jobType === 'FXL' ? 'FXL' : 'Reflow'}
+                    </span>
                   </h3>
                   <p style={{ margin: '4px 0 0 0', fontSize: '14px', color: '#666' }}>
-                    PDF ID: {job.pdfDocumentId}
+                    PDF ID: {job.pdfDocumentId ?? job.pdfId}
                   </p>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <span className={`badge ${getStatusBadge(job.status)}`}>
-                    {job.status.replace(/_/g, ' ')}
+                    {job.status === 'IN_PROGRESS' ? 'Running' : job.status.replace(/_/g, ' ')}
                   </span>
+                  {job.status === 'IN_PROGRESS' && (
+                    <span style={{ fontSize: '11px', color: '#1976d2', fontWeight: '600', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+                      Live
+                    </span>
+                  )}
+                  {job.jobType !== 'FXL' && (
                   <button
                     onClick={() => handleDelete(job.id)}
                     style={{
@@ -403,6 +479,7 @@ const Conversions = () => {
                   >
                     <HiOutlineTrash size={18} />
                   </button>
+                  )}
                 </div>
               </div>
 
@@ -410,14 +487,14 @@ const Conversions = () => {
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
                   <span style={{ fontSize: '14px', fontWeight: '500', color: '#212121' }}>Progress</span>
                   <span style={{ fontSize: '16px', fontWeight: 'bold', color: '#212121' }}>
-                    {job.progressPercentage || 0}%
+                    {job.progressPercentage ?? 0}%
                   </span>
                 </div>
                 <div className="progress-bar-container">
                   <div 
                     className="progress-bar-fill"
                     style={{ 
-                      width: `${job.progressPercentage || 0}%`,
+                      width: `${job.progressPercentage ?? 0}%`,
                       backgroundColor: job.status === 'COMPLETED' ? '#28a745' :
                                      job.status === 'FAILED' ? '#dc3545' :
                                      job.status === 'IN_PROGRESS' ? '#007bff' :
@@ -430,13 +507,13 @@ const Conversions = () => {
               <div style={{ marginBottom: '16px' }}>
                 <div style={{ fontSize: '12px', color: '#666', marginBottom: '4px' }}>Current Step</div>
                 <div style={{ fontSize: '14px', fontWeight: '500', color: '#212121' }}>
-                  {job.currentStep ? job.currentStep.replace(/STEP_\d+_/, '').replace(/_/g, ' ') : 'N/A'}
+                  {job.currentStep ? String(job.currentStep).replace(/STEP_\d+_/, '').replace(/_/g, ' ') : 'N/A'}
                 </div>
               </div>
 
               <div style={{ marginBottom: '20px', paddingTop: '16px', borderTop: '1px solid #e0e0e0' }}>
                 <div style={{ fontSize: '12px', color: '#666' }}>
-                  Created: {new Date(job.createdAt).toLocaleString()}
+                  Created: {job.createdAt ? new Date(job.createdAt).toLocaleString() : 'N/A'}
                 </div>
                 {job.completedAt && (
                   <div style={{ fontSize: '12px', color: '#666', marginTop: '4px' }}>
@@ -446,7 +523,17 @@ const Conversions = () => {
               </div>
 
               <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-                {job.status === 'COMPLETED' && (
+                {job.status === 'COMPLETED' && job.jobType === 'FXL' && (
+                  <button
+                    onClick={() => navigate(`/kitaboo-studio/${job.id}`)}
+                    className="btn btn-primary"
+                    style={{ flex: 1, textAlign: 'center', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}
+                  >
+                    <HiOutlinePhotograph size={18} />
+                    Open Studio
+                  </button>
+                )}
+                {job.status === 'COMPLETED' && job.jobType !== 'FXL' && (
                   <button
                     onClick={() => handleImageEditorClick(job.id)}
                     className="btn btn-primary"
@@ -456,7 +543,7 @@ const Conversions = () => {
                     Image Editor
                   </button>
                 )}
-                {job.status === 'IN_PROGRESS' && (
+                {job.status === 'IN_PROGRESS' && job.jobType !== 'FXL' && (
                   <button
                     onClick={() => handleStop(job.id)}
                     className="btn btn-danger"
@@ -465,7 +552,7 @@ const Conversions = () => {
                     Stop Conversion
                   </button>
                 )}
-                {(job.status === 'FAILED' || job.status === 'CANCELLED') && (
+                {(job.status === 'FAILED' || job.status === 'CANCELLED') && job.jobType !== 'FXL' && (
                   <button
                     onClick={() => handleRetry(job.id)}
                     className="btn btn-primary"
@@ -500,7 +587,10 @@ const Conversions = () => {
             </thead>
             <tbody>
               {conversions.map(job => (
-                <tr key={job.id}>
+                <tr
+                  key={job.id}
+                  style={job.status === 'IN_PROGRESS' ? { borderLeft: '4px solid #1976d2', backgroundColor: 'rgba(25, 118, 210, 0.04)' } : undefined}
+                >
                   <td>
                     <div style={{
                       width: '60px',
@@ -514,8 +604,8 @@ const Conversions = () => {
                       justifyContent: 'center'
                     }}>
                       <img 
-                        src={`/api/pdfs/${job.pdfDocumentId}/thumbnail`}
-                        alt={`PDF ${job.pdfDocumentId} preview`}
+                        src={`/api/pdfs/${job.pdfDocumentId ?? job.pdfId}/thumbnail`}
+                        alt={`PDF ${job.pdfDocumentId ?? job.pdfId} preview`}
                         style={{ 
                           width: '100%', 
                           height: '100%', 
@@ -542,11 +632,16 @@ const Conversions = () => {
                       </div>
                     </div>
                   </td>
-                  <td>{job.id}</td>
-                  <td>{job.pdfDocumentId}</td>
+                  <td>
+                    <span style={{ marginRight: 6 }}>#{job.id}</span>
+                    <span style={{ fontSize: '11px', fontWeight: '600', color: job.jobType === 'FXL' ? '#7b1fa2' : '#2e7d32', background: job.jobType === 'FXL' ? '#f3e5f5' : '#e8f5e9', padding: '2px 6px', borderRadius: '4px' }}>
+                      {job.jobType === 'FXL' ? 'FXL' : 'Reflow'}
+                    </span>
+                  </td>
+                  <td>{job.pdfDocumentId ?? job.pdfId}</td>
                   <td>
                     <span className={`badge ${getStatusBadge(job.status)}`}>
-                      {job.status.replace(/_/g, ' ')}
+                      {job.status === 'IN_PROGRESS' ? 'Running' : job.status.replace(/_/g, ' ')}
                     </span>
                   </td>
                   <td>
@@ -575,9 +670,20 @@ const Conversions = () => {
                       {job.currentStep ? job.currentStep.replace(/STEP_\d+_/, '').replace(/_/g, ' ') : 'N/A'}
                     </span>
                   </td>
-                  <td>{new Date(job.createdAt).toLocaleString()}</td>
+                  <td>{job.createdAt ? new Date(job.createdAt).toLocaleString() : 'N/A'}</td>
                   <td>
-                    {job.status === 'COMPLETED' && (
+                    {job.status === 'COMPLETED' && job.jobType === 'FXL' && (
+                      <button
+                        onClick={() => navigate(`/kitaboo-studio/${job.id}`)}
+                        className="btn btn-primary"
+                        style={{ padding: '6px 12px', fontSize: '14px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                        title="Open Studio"
+                      >
+                        <HiOutlinePhotograph size={14} />
+                        Open Studio
+                      </button>
+                    )}
+                    {job.status === 'COMPLETED' && job.jobType !== 'FXL' && (
                       <button
                         onClick={() => handleImageEditorClick(job.id)}
                         className="btn btn-primary"
@@ -588,7 +694,7 @@ const Conversions = () => {
                         Images
                       </button>
                     )}
-                    {job.status === 'IN_PROGRESS' && (
+                    {job.status === 'IN_PROGRESS' && job.jobType !== 'FXL' && (
                       <button
                         onClick={() => handleStop(job.id)}
                         className="btn btn-danger"
@@ -597,7 +703,7 @@ const Conversions = () => {
                         Stop
                       </button>
                     )}
-                    {(job.status === 'FAILED' || job.status === 'CANCELLED') && (
+                    {(job.status === 'FAILED' || job.status === 'CANCELLED') && job.jobType !== 'FXL' && (
                       <button
                         onClick={() => handleRetry(job.id)}
                         className="btn btn-primary"
@@ -609,6 +715,7 @@ const Conversions = () => {
                     {job.status === 'PENDING' && (
                       <span style={{ color: '#666', fontSize: '14px' }}>Waiting...</span>
                     )}
+                    {job.jobType !== 'FXL' && (
                     <button
                       onClick={() => handleDelete(job.id)}
                       className="btn btn-danger"
@@ -625,6 +732,7 @@ const Conversions = () => {
                       <HiOutlineTrash size={14} />
                       Delete
                     </button>
+                    )}
                   </td>
                 </tr>
               ))}

@@ -52,6 +52,12 @@ code {
   transition: width 0.3s ease-in-out;
 }
 
+/* Conversions page: "running" banner pulse */
+@keyframes pulse-running {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.6; transform: scale(1.15); }
+}
+
 /* Conversion Card Styles */
 .conversion-card {
   padding: 24px;

@@ -57,13 +57,19 @@ const GrapesJSFooter = ({
           const selected = editor.getSelected();
           if (selected) {
             const tagName = selected.get('tagName');
+            const classes = selected.getClasses ? selected.getClasses() : [];
             const isImg = tagName === 'img';
-            console.log('[GrapesJSFooter] Component selected:', { tagName, isImg });
-            setIsImageSelected(isImg);
-            if (isImg) {
-              const imgId = selected.get('attributes')?.id || selected.getId();
-              setSelectedImageId(imgId);
+            const isHasImageDiv = tagName === 'div' && classes.includes('has-image');
+            
+            console.log('[GrapesJSFooter] Component selected:', { tagName, isImg, isHasImageDiv });
+            
+            if (isImg || isHasImageDiv) {
+              setIsImageSelected(true);
+              const componentId = selected.get('attributes')?.id || selected.getId();
+              setSelectedImageId(componentId);
               setSelectedComponent(selected);
+              setIsPlaceholderSelected(false);
+              setSelectedPlaceholderId(null);
               return;
             }
           }
@@ -84,8 +90,11 @@ const GrapesJSFooter = ({
           const clickedElement = element.nodeType === Node.ELEMENT_NODE ? element : element.parentElement;
           if (clickedElement) {
             const img = clickedElement.tagName === 'IMG' ? clickedElement : clickedElement.closest('img');
-            if (img) {
-              console.log('[GrapesJSFooter] Image clicked in iframe:', img.id);
+            const hasImageDiv = clickedElement.classList.contains('has-image') ? clickedElement : clickedElement.closest('.has-image');
+            
+            if (img || hasImageDiv) {
+              const targetEl = img || hasImageDiv;
+              console.log('[GrapesJSFooter] Image/Has-Image clicked in iframe:', targetEl.id);
               // Try to find the component corresponding to this image
               try {
                 // Use getWrapper() as the root component (like GrapesJSCanvas does)
@@ -96,16 +105,19 @@ const GrapesJSFooter = ({
                   try {
                     // Check if this component is an image with matching ID
                     const tagName = comp.get('tagName');
-                    if (tagName === 'img') {
+                    const classes = comp.getClasses ? comp.getClasses() : [];
+                    const isImg = tagName === 'img';
+                    const isHasImageDiv = tagName === 'div' && classes.includes('has-image');
+                    
+                    if (isImg || isHasImageDiv) {
                       const attrs = comp.get('attributes') || {};
                       const compId = attrs.id || comp.getId();
-                      if (compId === img.id) {
+                      if (compId === targetEl.id) {
                         return comp;
                       }
                     }
                     
                     // Recursively search children
-                    // GrapesJS components have a 'components' property that is a Collection
                     const children = comp.get('components');
                     if (children && children.models) {
                       for (const child of children.models) {
@@ -114,7 +126,6 @@ const GrapesJSFooter = ({
                       }
                     }
                   } catch (e) {
-                    // Skip this component if there's an error accessing it
                     console.debug('[GrapesJSFooter] Error accessing component:', e);
                   }
                   
@@ -125,7 +136,7 @@ const GrapesJSFooter = ({
                 if (imgComponent) {
                   editor.select(imgComponent);
                   setIsImageSelected(true);
-                  const imgId = img.id || imgComponent.getId();
+                  const imgId = targetEl.id || imgComponent.getId();
                   setSelectedImageId(imgId);
                   setSelectedComponent(imgComponent);
                   setIsPlaceholderSelected(false);
@@ -207,71 +218,70 @@ const GrapesJSFooter = ({
     let observer = null;
     
     if (frameDoc) {
-      // Make images clickable and selectable
+      // Make images and filled placeholders clickable and selectable
       const makeImagesClickable = () => {
-        const images = frameDoc.querySelectorAll('img');
-        images.forEach(img => {
-          // Make images clickable
-          img.style.cursor = 'pointer';
-          img.style.pointerEvents = 'auto';
-          img.style.userSelect = 'none';
+        const images = frameDoc.querySelectorAll('img, .has-image');
+        images.forEach(el => {
+          // Make clickable
+          el.style.cursor = 'pointer';
+          el.style.pointerEvents = 'auto';
+          el.style.userSelect = 'none';
           
-          // Add click handler to select image component (use capture phase to intercept)
-          img.addEventListener('click', (e) => {
+          // Add click handler to select component (use capture phase to intercept)
+          el.addEventListener('click', (e) => {
             e.stopPropagation();
             e.preventDefault();
-            console.log('[GrapesJSFooter] Image clicked:', img.id);
+            console.log('[GrapesJSFooter] Image/Has-Image clicked:', el.id);
             
             // Try to find and select the component
             try {
-              // Use getWrapper() as the root component (like GrapesJSCanvas does)
               const wrapper = editor.getWrapper();
-              const findImageComponent = (comp) => {
+              const findComponent = (comp) => {
                 if (!comp || !comp.get) return null;
                 
                 try {
-                  // Check if this component is an image with matching ID
                   const tagName = comp.get('tagName');
-                  if (tagName === 'img') {
+                  const classes = comp.getClasses ? comp.getClasses() : [];
+                  const isImg = tagName === 'img';
+                  const isHasImageDiv = tagName === 'div' && classes.includes('has-image');
+                  
+                  if (isImg || isHasImageDiv) {
                     const attrs = comp.get('attributes') || {};
                     const compId = attrs.id || comp.getId();
-                    if (compId === img.id) {
+                    if (compId === el.id) {
                       return comp;
                     }
                   }
                   
-                  // Recursively search children
-                  // GrapesJS components have a 'components' property that is a Collection
                   const children = comp.get('components');
                   if (children && children.models) {
                     for (const child of children.models) {
-                      const found = findImageComponent(child);
+                      const found = findComponent(child);
                       if (found) return found;
                     }
                   }
                 } catch (e) {
-                  // Skip this component if there's an error accessing it
                   console.debug('[GrapesJSFooter] Error accessing component:', e);
                 }
                 
                 return null;
               };
               
-              const imgComponent = findImageComponent(wrapper);
-              if (imgComponent) {
-                console.log('[GrapesJSFooter] Found image component, selecting it:', img.id);
-                editor.select(imgComponent);
+              const component = findComponent(wrapper);
+              if (component) {
+                console.log('[GrapesJSFooter] Found component, selecting it:', el.id);
+                editor.select(component);
                 // Manually update footer state after selection
                 setIsImageSelected(true);
-                setSelectedImageId(img.id);
-                setSelectedComponent(imgComponent);
+                setSelectedImageId(el.id);
+                setSelectedComponent(component);
                 setIsPlaceholderSelected(false);
                 setSelectedPlaceholderId(null);
               } else {
-                console.warn('[GrapesJSFooter] Could not find image component for:', img.id);
+                console.warn('[GrapesJSFooter] Could not find component for:', el.id);
               }
             } catch (err) {
-              console.warn('[GrapesJSFooter] Error selecting image component on click:', err);
+              console.warn('[GrapesJSFooter] Error selecting component on click:', err);
             }
           }, true);
         });
@@ -332,12 +342,16 @@ const GrapesJSFooter = ({
         const selected = editor.getSelected();
         if (selected) {
           const tagName = selected.get('tagName');
+          const classes = selected.getClasses ? selected.getClasses() : [];
           const isImg = tagName === 'img';
-          console.log('[GrapesJSFooter] Component selected event:', { tagName, isImg });
-          setIsImageSelected(isImg);
-          if (isImg) {
-            const imgId = selected.get('attributes')?.id || selected.getId();
-            setSelectedImageId(imgId);
+          const isHasImageDiv = tagName === 'div' && classes.includes('has-image');
+          
+          console.log('[GrapesJSFooter] Component selected event:', { tagName, isImg, isHasImageDiv });
+          
+          if (isImg || isHasImageDiv) {
+            setIsImageSelected(true);
+            const componentId = selected.get('attributes')?.id || selected.getId();
+            setSelectedImageId(componentId);
             setSelectedComponent(selected);
             setIsPlaceholderSelected(false);
             setSelectedPlaceholderId(null);

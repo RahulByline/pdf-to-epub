@@ -74,7 +74,7 @@ export function injectImageIntoXhtml(xhtml, targetId, imageSrc, imageWidth = nul
     placeholder.setAttribute('src', imageSrc);
     
     // Preserve aspect ratio - don't force dimensions that would cause stretching
-    let imgStyle = 'max-width: 100%; max-height: 100%; width: auto; height: auto; display: block; object-fit: contain;';
+    let imgStyle = 'width: 100%; height: 100%; display: block; object-fit: cover;';
     const currentStyle = placeholder.getAttribute('style') || '';
     
     // Remove any width/height that are percentages or would cause stretching
@@ -135,7 +135,7 @@ export function injectImageIntoXhtml(xhtml, targetId, imageSrc, imageWidth = nul
     
     // For ALL placeholders, make image fill the container while preserving aspect ratio
     // Use width: 100% and height: 100% to fill the positioned div created by AI
-    const imgStyle = 'width: 100%; height: 100%; display: block; object-fit: contain;';
+    const imgStyle = 'width: 100%; height: 100%; display: block; object-fit: cover;';
     img.setAttribute('style', imgStyle);
     
     // Append image to placeholder container
@@ -241,7 +241,7 @@ function injectImageIntoXhtmlRegex(xhtml, targetId, imageSrc, imageWidth, imageH
   const altText = titleMatch ? titleMatch[1] : 'Image';
   
   // ALWAYS keep the container div and insert image inside it to preserve positioning styles (absolute, top, left, etc.)
-  const imgStyle = 'width: 100%; height: 100%; display: block; object-fit: contain;';
+  const imgStyle = 'width: 100%; height: 100%; display: block; object-fit: cover;';
   const imgTag = `<img src="${imageSrc}" alt="${altText.replace(/"/g, '&quot;')}" style="${imgStyle}"/>`;
   
   const replacement = xhtml.replace(
@@ -360,10 +360,12 @@ export function applyReflowableCss(xhtml) {
     }
     
     img {
+      width: 100% !important;
+      height: 100% !important;
       max-width: 100% !important;
-      height: auto !important;
       display: block !important;
-      margin: 1em auto !important;
+      margin: 0 auto !important;
+      object-fit: cover !important;
     }
     
     .image-placeholder, .image-drop-zone {

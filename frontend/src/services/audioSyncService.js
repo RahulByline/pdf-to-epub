@@ -26,8 +26,8 @@ export const audioSyncService = {
   extractTextFromEpub: (jobId) =>
     api.get(`/audio-sync/job/${jobId}/extract-text`).then(res => res.data.data),
   
-  generateAudio: (pdfId, jobId, voice, textBlocks) =>
-    api.post('/audio-sync/generate', { pdfId, jobId, voice, textBlocks }).then(res => res.data.data),
+  generateAudio: (pdfId, jobId, voice, textBlocks, granularity = 'sentence', speakingRate) =>
+    api.post('/audio-sync/generate', { pdfId, jobId, voice, textBlocks, granularity, speakingRate }).then(res => res.data.data),
   
   getAvailableVoices: () =>
     api.get('/audio-sync/voices').then(res => res.data.data),
@@ -87,6 +87,23 @@ export const audioSyncService = {
       language: options.language || 'eng',
       granularity: options.granularity || 'sentence',
       audioPath: options.audioPath
-    }).then(res => res.data.data)
+    }).then(res => res.data.data),
+
+  // Reflowable Sync Studio (same API shape as FXL Sync Studio)
+  getSyncStudio: (jobId) =>
+    api.get(`/audio-sync/sync-studio/${jobId}`).then(res => res.data.data ?? res.data),
+
+  getJobAudioUrl: (jobId) =>
+    `${api.defaults.baseURL.replace(/\/?$/, '')}/audio-sync/job/${jobId}/audio`,
+
+  alignSyncStudio: (jobId, options = {}) =>
+    api.post(`/audio-sync/sync-studio/${jobId}/align`, {
+      language: options.language || 'eng',
+      granularity: options.granularity || 'sentence',
+      propagateWords: options.propagateWords !== false
+    }, { timeout: 600000 }).then(res => res.data.data ?? res.data),
+
+  saveSyncStudio: (jobId, segments) =>
+    api.put(`/audio-sync/sync-studio/${jobId}`, { segments }).then(res => res.data.data ?? res.data)
 };
 

@@ -272,7 +272,7 @@
   padding: 0.5em;
   background-color: #fff;
   transition: all 0.2s;
-  cursor: move;
+  cursor: pointer; /* Changed from move to pointer to indicate it's clickable and draggable */
 }
 
 .draggable-image:hover {

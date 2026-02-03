@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import WaveSurfer from 'wavesurfer.js';
 import RegionsPlugin from 'wavesurfer.js/dist/plugins/regions.esm.js';
@@ -59,6 +59,15 @@ const SyncStudio = () => {
   const [sections, setSections] = useState([]);
   const [currentSectionIndex, setCurrentSectionIndex] = useState(0);
   const [loading, setLoading] = useState(true);
+
+  // Helper to get the actual page number of the current section
+  const currentPageNumber = useMemo(() => {
+    if (sections && sections[currentSectionIndex]) {
+      return sections[currentSectionIndex].pageNumber || currentSectionIndex + 1;
+    }
+    return currentSectionIndex + 1;
+  }, [sections, currentSectionIndex]);
+
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
@@ -70,7 +79,7 @@ const SyncStudio = () => {
   const [duration, setDuration] = useState(0);
   const [isReady, setIsReady] = useState(false);
   const [zoom, setZoom] = useState(50);
-  const [playbackSpeed] = useState(1.0); // Audio playback speed (fixed at 1.0x)
+  const [playbackSpeed, setPlaybackSpeed] = useState(1.0); // Audio playback speed (1x, 1.25x, 1.5x)
 
   // State for sync data
   const [syncData, setSyncData] = useState({
@@ -148,6 +157,7 @@ const SyncStudio = () => {
   // State for TTS generation
   const [voices, setVoices] = useState([]);
   const [selectedVoice, setSelectedVoice] = useState('standard');
+  const [ttsSpeakingRate, setTtsSpeakingRate] = useState(1.25); // 1.25 = 25% faster TTS when using Google Cloud
   const [generating, setGenerating] = useState(false);
   const [pdfId, setPdfId] = useState(null);
 
@@ -179,13 +189,16 @@ const SyncStudio = () => {
   /**
    * Parse XHTML to extract syncable elements
    */
-  const parseXhtmlElements = useCallback((xhtml, sectionId = 0) => {
+  const parseXhtmlElements = useCallback((xhtml, sectionId = 0, pageNumber = null) => {
     if (!xhtml) return [];
 
     try {
       const parser = new DOMParser();
       const doc = parser.parseFromString(xhtml, 'text/html');
       const elements = [];
+      
+      // Use provided pageNumber or fallback to sectionId + 1
+      const effectivePageNumber = pageNumber !== null ? pageNumber : sectionId + 1;
 
       // Find all elements with data-read-aloud="true"
       const readAloudElements = doc.querySelectorAll('[data-read-aloud="true"]');
@@ -201,37 +214,11 @@ const SyncStudio = () => {
           return; // Skip this element
         }
 
-        // CRITICAL FIX: Filter out unspoken content (TOC, nav, headers, etc.)
-        // These patterns match common unspoken structural elements
-        const unspokenPatterns = [
-          /toc/i,                    // Table of Contents
-          /table-of-contents/i,      // Table of Contents (hyphenated)
-          /contents/i,               // Contents page
-          /chapter-index/i,          // Chapter index
-          /chapter-idx/i,            // Chapter index (abbreviated)
-          /^nav/i,                   // Navigation elements
-          /^header/i,                // Headers
-          /^footer/i,                // Footers
-          /^sidebar/i,               // Sidebars
-          /^menu/i,                  // Menus
-          /page-number/i,            // Page numbers
-          /page-num/i,               // Page numbers (abbreviated)
-          /^skip/i,                  // Skip links
-          /^metadata/i               // Metadata
-        ];
-        
-        // Check if this element should be excluded
-        const isUnspoken = unspokenPatterns.some(pattern => pattern.test(id) || pattern.test(text));
-        
-        // Also check for explicit exclusion attributes
-        const shouldSync = el.getAttribute('data-should-sync') !== 'false';
-        const readAloudAttr = el.getAttribute('data-read-aloud');
-        const isExplicitlyExcluded = readAloudAttr === 'false';
-        
-        // Skip unspoken content entirely (don't create elements for them)
-        if (isUnspoken || isExplicitlyExcluded || !shouldSync) {
-          console.log(`[SyncStudio] Excluding unspoken content: ${id} (${text.substring(0, 30)}...)`);
-          return; // Skip this element
+        // NEW: Intelligently extract page number from ID for multi-page chapters
+        let elementPageNumber = effectivePageNumber;
+        const pageMatch = id.match(/page(\d+)_/i);
+        if (pageMatch) {
+          elementPageNumber = parseInt(pageMatch[1], 10);
         }
 
         // Determine element type
@@ -253,7 +240,7 @@ const SyncStudio = () => {
           }
         }
 
-        // Add the parent element (sentence/paragraph)
+        // Store section index for page filtering
         elements.push({
           id,
           text,
@@ -261,7 +248,7 @@ const SyncStudio = () => {
           tagName,
           sectionId,
           sectionIndex: sectionId, // Store section index for page filtering
-          pageNumber: sectionId + 1,
+          pageNumber: elementPageNumber, // Use extracted or effective page number
           parentId: parentId
         });
 
@@ -276,6 +263,13 @@ const SyncStudio = () => {
             const wordText = wordEl.textContent?.trim() || '';
             if (!wordText) return; // Skip empty words
 
+            // NEW: Extract page number from word ID too
+            let wordPageNumber = elementPageNumber;
+            const wordPageMatch = wordId.match(/page(\d+)_/i);
+            if (wordPageMatch) {
+              wordPageNumber = parseInt(wordPageMatch[1], 10);
+            }
+
             // Extract parentId for word elements
             const wordParentMatch = wordId.match(/^((?:page\d+_)?p\d+_s\d+)_w\d+$/);
             const wordParentId = wordParentMatch ? wordParentMatch[1] : wordId.replace(/_w\d+$/, '');
@@ -287,7 +281,7 @@ const SyncStudio = () => {
               tagName: wordEl.tagName.toLowerCase(),
               sectionId,
               sectionIndex: sectionId,
-              pageNumber: sectionId + 1,
+              pageNumber: wordPageNumber,
               parentId: wordParentId
             });
           });
@@ -514,7 +508,7 @@ const SyncStudio = () => {
           start, 
           end, 
           text, 
-          pageNumber: currentSectionIndex + 1,
+          pageNumber: currentPageNumber,
           status: 'SYNCED' // CRITICAL: Mark as synced when manually synced
         }
       }
@@ -1196,10 +1190,10 @@ const SyncStudio = () => {
       // Check if element is on current page
       const pageMatch = element.id.match(/page(\d+)/);
       const elementPageNum = pageMatch ? parseInt(pageMatch[1]) : null;
-      const isOnCurrentPage = elementPageNum === (currentSectionIndex + 1) || element.sectionIndex === currentSectionIndex;
+      const isOnCurrentPage = elementPageNum === currentPageNumber || element.sectionIndex === currentSectionIndex;
       
       if (!isOnCurrentPage) {
-        console.warn(`[TapSync] Selected block is not on current page. Selected: ${selectedBlockForSync}, Current page: ${currentSectionIndex + 1}`);
+        console.warn(`[TapSync] Selected block is not on current page. Selected: ${selectedBlockForSync}, Current page: ${currentPageNumber}`);
         tapSyncStartTimeRef.current = null;
         return;
             }
@@ -1223,7 +1217,7 @@ const SyncStudio = () => {
       // Pass false to prevent word creation for sentence-level manual syncs
       updateSentenceWithWords(element.id, snappedStart, snappedEnd, element.text, granularity === 'word');
 
-      console.log(`[TapSync] ✓ Page ${currentSectionIndex + 1} - ${element.id}: ${snappedStart.toFixed(3)}s - ${snappedEnd.toFixed(3)}s`);
+      console.log(`[TapSync] ✓ Page ${currentPageNumber} - ${element.id}: ${snappedStart.toFixed(3)}s - ${snappedEnd.toFixed(3)}s`);
             
       // Reset for next sync
       tapSyncStartTimeRef.current = null;
@@ -1266,14 +1260,28 @@ const SyncStudio = () => {
         if (jobData?.pdfDocumentId) {
           setPdfId(jobData.pdfDocumentId);
         }
-        // Playback speed is fixed at 1.0x (no longer configurable)
 
-        // Load EPUB sections
-        const sectionsData = await conversionService.getEpubSections(parseInt(jobId));
+        // Try Reflowable Sync Studio API first (same shape as FXL Sync Studio)
+        let sectionsData = null;
+        let syncStudioPayload = null;
+        try {
+          const syncStudioRes = await audioSyncService.getSyncStudio(parseInt(jobId));
+          if (syncStudioRes?.sections?.length > 0) {
+            sectionsData = syncStudioRes.sections;
+            syncStudioPayload = syncStudioRes;
+            console.log('[SyncStudio] Using Sync Studio API: sections', sectionsData.length, 'alignment', syncStudioRes.alignment?.length ?? 0);
+          }
+        } catch (e) {
+          console.warn('[SyncStudio] Sync Studio API not used:', e?.message);
+        }
+        if (!sectionsData) {
+          sectionsData = await conversionService.getEpubSections(parseInt(jobId));
+        }
+
         if (sectionsData && sectionsData.length > 0) {
           // Convert relative image paths to absolute URLs for browser preview
           const baseURL = api.defaults.baseURL || 'http://localhost:8081/api';
-          const processedSections = sectionsData.map(section => {
+          const processedSections = sectionsData.map((section, idx) => {
             let processedXhtml = section.xhtml || section.content || '';
             
             // Pattern: src="images/filename.ext" or src="../images/filename.ext" -> absolute URL
@@ -1291,10 +1299,19 @@ const SyncStudio = () => {
               console.log('[SyncStudio] Converting image path (../images/):', match, '->', absoluteUrl);
               return `src="${absoluteUrl}"`;
             });
+
+            // Extract page number from ID or href (e.g., "page-1" or "OEBPS/page_4.xhtml")
+            let sectionPageNumber = idx + 1;
+            const pageMatch = (section.id || '').match(/page-?(\d+)/i) || 
+                             (section.href || '').match(/page_?(\d+)/i);
+            if (pageMatch) {
+              sectionPageNumber = parseInt(pageMatch[1]);
+            }
             
             return {
               ...section,
-              xhtml: processedXhtml
+              xhtml: processedXhtml,
+              pageNumber: sectionPageNumber
             };
           });
           
@@ -1304,8 +1321,8 @@ const SyncStudio = () => {
           // Parse elements from all sections (use processed sections with absolute URLs)
           const allElements = [];
           processedSections.forEach((section, idx) => {
-            const elements = parseXhtmlElements(section.xhtml, idx);
-            console.log(`[SyncStudio] Parsed ${elements.length} elements from section ${idx + 1}:`, 
+            const elements = parseXhtmlElements(section.xhtml, idx, section.pageNumber);
+            console.log(`[SyncStudio] Parsed ${elements.length} elements from section ${idx + 1} (Page ${section.pageNumber || idx + 1}):`, 
               elements.map(el => ({ id: el.id, type: el.type, text: el.text?.substring(0, 30) }))
             );
             allElements.push(...elements);
@@ -1313,20 +1330,51 @@ const SyncStudio = () => {
           console.log(`[SyncStudio] Total parsed elements: ${allElements.length}`);
           setParsedElements(allElements);
 
-          // Check for existing audio syncs
-          try {
-            const audioData = await audioSyncService.getAudioSyncsByJob(parseInt(jobId));
-            if (audioData && audioData.length > 0) {
-              // Load existing audio
-              if (audioData[0]?.audioFilePath) {
-                const url = audioSyncService.getAudioUrl(audioData[0].id);
-                setAudioUrl(url);
+          // Use Sync Studio API audio + alignment when available (match FXL flow)
+          if (syncStudioPayload?.audioUrl) {
+            setAudioUrl(audioSyncService.getJobAudioUrl(jobId));
+            setDuration(Number(syncStudioPayload.audioDuration) || 0);
+          }
+          if (syncStudioPayload?.alignment?.length > 0) {
+            const sentences = {};
+            const words = {};
+            (syncStudioPayload.alignment || []).forEach(seg => {
+              const pageMatch = String(seg.id || '').match(/page(\d+)/);
+              const pageNum = pageMatch ? parseInt(pageMatch[1], 10) : 1;
+              const el = allElements.find(e => e.id === seg.id);
+              const text = (el?.text || '').trim();
+              if (String(seg.id).includes('_w')) {
+                const parentId = seg.id.replace(/_w\d+$/, '');
+                words[seg.id] = { id: seg.id, parentId, start: seg.startTime, end: seg.endTime, text, pageNumber: pageNum, status: 'SYNCED' };
+              } else {
+                sentences[seg.id] = { id: seg.id, start: seg.startTime, end: seg.endTime, text, pageNumber: pageNum, status: 'SYNCED' };
               }
+            });
+            allElements.forEach(el => {
+              if (sentences[el.id] || words[el.id]) return;
+              const pageMatch = String(el.id).match(/page(\d+)/);
+              const pageNum = pageMatch ? parseInt(pageMatch[1], 10) : 1;
+              if (el.id.includes('_w')) {
+                const parentId = el.id.replace(/_w\d+$/, '');
+                words[el.id] = { id: el.id, parentId, start: undefined, end: undefined, text: el.text || '', pageNumber: pageNum, status: 'UNSYNCED' };
+              } else {
+                sentences[el.id] = { id: el.id, start: undefined, end: undefined, text: el.text || '', pageNumber: pageNum, status: 'UNSYNCED' };
+              }
+            });
+            setSyncData({ sentences, words });
+          } else {
+            // Fallback: check for existing audio syncs from DB
+            try {
+              const audioData = await audioSyncService.getAudioSyncsByJob(parseInt(jobId));
+              if (audioData && audioData.length > 0) {
+                if (audioData[0]?.audioFilePath) {
+                  setAudioUrl(audioSyncService.getAudioUrl(audioData[0].id));
+                }
 
               // Build a map of ID -> pageNumber from XHTML sections (use processed sections)
               const idToPageMap = {};
               processedSections.forEach((section, idx) => {
-                const pageNum = idx + 1;
+                const pageNum = section.pageNumber || idx + 1;
                 const xhtml = section.xhtml || section.content || '';
                 // Extract all IDs from this section
                 const idMatches = xhtml.matchAll(/id=["']([^"']+)["']/g);
@@ -1401,16 +1449,16 @@ const SyncStudio = () => {
                 // Skip if already in syncData
                 if (sentences[element.id]) return;
                 
-                // Extract page number from ID (e.g., "page6_p1_s1" -> 6)
+                // Extract page number from ID (e.g., "page6_p1_s1" -> 6 or "chapter1_page6_p1_s1" -> 6)
                 // This is the most reliable method since IDs contain the page number
-                const pageMatch = element.id.match(/page(\d+)/);
+                const pageMatch = element.id.match(/page(\d+)/i);
                 let pageNum = 1;
                 if (pageMatch) {
                   pageNum = parseInt(pageMatch[1]);
-                } else if (element.sectionIndex !== undefined) {
-                  pageNum = element.sectionIndex + 1;
                 } else if (element.pageNumber) {
                   pageNum = element.pageNumber;
+                } else if (element.sectionIndex !== undefined) {
+                  pageNum = element.sectionIndex + 1;
                 }
                 
                 // Add as unsynced block (no timestamps, but visible in UI)
@@ -1443,15 +1491,15 @@ const SyncStudio = () => {
               const words = {};
               
               allElements.forEach(element => {
-                // Extract page number from ID (e.g., "page6_p1_s1" -> 6)
-                const pageMatch = element.id.match(/page(\d+)/);
+                // Extract page number from ID (e.g., "page6_p1_s1" -> 6 or "chapter1_page6_p1_s1" -> 6)
+                const pageMatch = element.id.match(/page(\d+)/i);
                 let pageNum = 1;
                 if (pageMatch) {
                   pageNum = parseInt(pageMatch[1]);
-                } else if (element.sectionIndex !== undefined) {
-                  pageNum = element.sectionIndex + 1;
                 } else if (element.pageNumber) {
                   pageNum = element.pageNumber;
+                } else if (element.sectionIndex !== undefined) {
+                  pageNum = element.sectionIndex + 1;
                 }
                 
                 sentences[element.id] = {
@@ -1518,6 +1566,7 @@ const SyncStudio = () => {
             });
             setSyncData({ sentences, words });
           }
+        }
         } else {
           // No sections loaded, initialize with empty objects
           setSyncData({ sentences: {}, words: {} });
@@ -1663,7 +1712,8 @@ const SyncStudio = () => {
   };
 
   /**
-   * Generate TTS audio
+   * Generate TTS audio (same as Kitaboo: based on Export Level / granularity).
+   * Word = one TTS segment per word; Sentence = per sentence; Paragraph = per paragraph.
    */
   const handleGenerateAudio = async () => {
     if (!pdfId) {
@@ -1675,33 +1725,33 @@ const SyncStudio = () => {
       setGenerating(true);
       setError('');
 
-      // CRITICAL FIX: Filter out unspoken content (TOC, nav, headers, etc.)
-      // This prevents TOC from being sent to TTS, which would cause sync drift
+      const level = granularity || 'sentence';
+      const unspokenPatterns = [
+        /toc/i, /table-of-contents/i, /contents/i,
+        /chapter-index/i, /chapter-idx/i,
+        /^nav/i, /^header/i, /^footer/i, /^sidebar/i, /^menu/i,
+        /page-number/i, /page-num/i, /^skip/i, /^metadata/i
+      ];
+
+      // Filter by granularity (Export Level), same as Kitaboo sync level
+      const matchesGranularity = (el) => {
+        const id = el.id || '';
+        const t = el.type || (id.includes('_w') ? 'word' : id.includes('_s') ? 'sentence' : 'paragraph');
+        if (level === 'word') return t === 'word' || id.includes('_w');
+        if (level === 'sentence') return t === 'sentence' || (id.includes('_s') && !id.includes('_w'));
+        if (level === 'paragraph') return t === 'paragraph' || (!id.includes('_w') && !id.includes('_s'));
+        return t === 'sentence' || t === 'paragraph';
+      };
+
       const textBlocks = parsedElements
         .filter(el => {
-          // Must be sentence or paragraph type
-          if (el.type !== 'sentence' && el.type !== 'paragraph') {
-            return false;
-          }
-          
-          // CRITICAL FIX: Additional filtering for unspoken content patterns
+          if (!matchesGranularity(el)) return false;
           const id = el.id || '';
           const text = el.text || '';
-          
-          const unspokenPatterns = [
-            /toc/i, /table-of-contents/i, /contents/i,
-            /chapter-index/i, /chapter-idx/i,
-            /^nav/i, /^header/i, /^footer/i, /^sidebar/i, /^menu/i,
-            /page-number/i, /page-num/i, /^skip/i, /^metadata/i
-          ];
-          
-          const isUnspoken = unspokenPatterns.some(pattern => pattern.test(id) || pattern.test(text));
-          
-          if (isUnspoken) {
-            console.log(`[handleGenerateAudio] Excluding unspoken content: ${id}`);
+          if (unspokenPatterns.some(p => p.test(id) || p.test(text))) {
+            console.log(`[handleGenerateAudio] Excluding unspoken: ${id}`);
             return false;
           }
-          
           return true;
         })
         .map(el => ({
@@ -1711,7 +1761,8 @@ const SyncStudio = () => {
         }));
 
       if (textBlocks.length === 0) {
-        setError('No text blocks found');
+        setError(`No ${level}-level blocks found. Check Export Level (${level}) or add read-aloud content.`);
+        setGenerating(false);
         return;
       }
 
@@ -1719,18 +1770,40 @@ const SyncStudio = () => {
         pdfId,
         parseInt(jobId),
         selectedVoice,
-        textBlocks
+        textBlocks,
+        level,
+        ttsSpeakingRate
       );
 
-      // Get generated audio URL
-      const audioData = await audioSyncService.getAudioSyncsByJob(parseInt(jobId));
-      if (audioData && audioData.length > 0 && audioData[0].audioFilePath) {
-        const url = audioSyncService.getAudioUrl(audioData[0].id);
-        setAudioUrl(url);
-        setIsReady(false);
+      // Use job audio URL (same as Sync Studio load) so one file for waveform
+      setAudioUrl(audioSyncService.getJobAudioUrl(jobId));
+      setIsReady(false);
+
+      // Merge new segments into syncData so regions and right panel update (Kitaboo-like)
+      if (segments && segments.length > 0) {
+        setSyncData(prev => {
+          const nextSentences = { ...prev.sentences };
+          const nextWords = { ...prev.words };
+          segments.forEach(seg => {
+            const id = seg.blockId || seg.block_id || seg.id;
+            const pageNum = seg.pageNumber || seg.page_number || 1;
+            const start = Number(seg.startTime ?? seg.start_time ?? 0);
+            const end = Number(seg.endTime ?? seg.end_time ?? 0);
+            const text = seg.customText ?? seg.custom_text ?? seg.text ?? '';
+            if (id.includes('_w')) {
+              nextWords[id] = { id, parentId: id.replace(/_w\d+$/, ''), start, end, text, pageNumber: pageNum, status: 'SYNCED' };
+            } else {
+              nextSentences[id] = { id, start, end, text, pageNumber: pageNum, status: 'SYNCED' };
+            }
+          });
+          return { sentences: nextSentences, words: nextWords };
+        });
+        // Regions will be drawn when waveform is ready (effect syncs syncData → regions)
       }
 
-      alert(`Generated audio with ${segments.length} segments`);
+      const levelLabel = level === 'word' ? 'words' : level === 'paragraph' ? 'paragraphs' : 'sentences';
+      setSuccess(`Generated TTS: ${segments?.length ?? 0} ${levelLabel}. Run alignment to refine or Save.`);
+      setTimeout(() => setSuccess(''), 5000);
     } catch (err) {
       setError('Failed to generate audio: ' + err.message);
     } finally {
@@ -1768,6 +1841,76 @@ const SyncStudio = () => {
     }
   };
 
+
+  /**
+   * Run alignment (same as FXL Sync Studio): Aeneas/linear spread, returns segments.
+   */
+  const handleRunAlignment = async () => {
+    if (!audioUrl) {
+      setError('Upload or generate audio first');
+      return;
+    }
+    try {
+      setAutoSyncing(true);
+      setError('');
+      setAutoSyncProgress('Running alignment...');
+      const result = await audioSyncService.alignSyncStudio(parseInt(jobId), {
+        granularity: granularity || 'sentence',
+        propagateWords: true
+      });
+      const segs = result?.segments || [];
+      setAutoSyncProgress(`Aligned ${segs.length} segments`);
+      const newSentences = {};
+      const newWords = {};
+      segs.forEach(seg => {
+        const pageMatch = String(seg.id || '').match(/page(\d+)/);
+        const pageNum = pageMatch ? parseInt(pageMatch[1], 10) : 1;
+        const el = parsedElements.find(e => e.id === seg.id);
+        const text = (el?.text || '').trim();
+        if (String(seg.id).includes('_w')) {
+          const parentId = seg.id.replace(/_w\d+$/, '');
+          newWords[seg.id] = { id: seg.id, parentId, start: seg.startTime, end: seg.endTime, text, pageNumber: pageNum, status: 'SYNCED' };
+        } else {
+          newSentences[seg.id] = { id: seg.id, start: seg.startTime, end: seg.endTime, text, pageNumber: pageNum, status: 'SYNCED' };
+        }
+      });
+      parsedElements.forEach(el => {
+        if (newSentences[el.id] || newWords[el.id]) return;
+        const pageMatch = String(el.id).match(/page(\d+)/);
+        const pageNum = pageMatch ? parseInt(pageMatch[1], 10) : 1;
+        if (el.id.includes('_w')) {
+          const parentId = el.id.replace(/_w\d+$/, '');
+          newWords[el.id] = { id: el.id, parentId, start: undefined, end: undefined, text: el.text || '', pageNumber: pageNum, status: 'UNSYNCED' };
+        } else {
+          newSentences[el.id] = { id: el.id, start: undefined, end: undefined, text: el.text || '', pageNumber: pageNum, status: 'UNSYNCED' };
+        }
+      });
+      setSyncData({ sentences: newSentences, words: newWords });
+      if (regionsPluginRef.current) {
+        regionsPluginRef.current.clearRegions();
+        Object.entries(newSentences).forEach(([id, data]) => {
+          if (data.status === 'SKIPPED') return;
+          if (data.start != null && data.end != null && data.end > data.start) {
+            createRegion(id, data.start, data.end, 'sentence');
+          }
+        });
+        if (showWordTrack) {
+          Object.entries(newWords).forEach(([id, data]) => {
+            if (data.start != null && data.end != null && data.end > data.start) {
+              createRegion(id, data.start, data.end, 'word');
+            }
+          });
+        }
+      }
+      setSuccess(`Alignment complete. ${segs.length} segments. Adjust regions if needed, then Save.`);
+      setTimeout(() => setSuccess(''), 5000);
+    } catch (err) {
+      setError(err.response?.data?.message || err.message || 'Alignment failed');
+    } finally {
+      setAutoSyncing(false);
+      setAutoSyncProgress(null);
+    }
+  };
 
   /**
    * Hybrid Gemini Alignment (Magic Sync)
@@ -2274,7 +2417,9 @@ const SyncStudio = () => {
         pdfId,
         parseInt(jobId),
         selectedVoice,
-        [updatedBlock]
+        [updatedBlock],
+        granularity || 'sentence',
+        ttsSpeakingRate
       );
 
       // Update sync data with new timings from regenerated audio
@@ -3023,7 +3168,9 @@ const SyncStudio = () => {
         pdfId,
         parseInt(jobId),
         selectedVoice,
-        [updatedBlock]
+        [updatedBlock],
+        granularity || 'sentence',
+        ttsSpeakingRate
       );
 
       console.log(`[Regenerate] Received ${segments?.length || 0} segments from backend`);
@@ -3371,11 +3518,17 @@ const SyncStudio = () => {
       const speedToSave = parseFloat(playbackSpeed) || 1.0;
       console.log(`[SyncStudio] Saving with playback speed: ${speedToSave}x`);
 
-      // Save to backend with playback speed
+      // Save via Sync Studio API (same as FXL) then legacy for playback speed
+      const segments = syncBlocks.map(b => ({
+        id: b.id,
+        startTime: Number(b.start) || 0,
+        endTime: Number(b.end) || 0
+      }));
+      await audioSyncService.saveSyncStudio(parseInt(jobId), segments);
       await audioSyncService.saveSyncBlocks(
-        parseInt(jobId), 
-        syncBlocks, 
-        audioFileName, 
+        parseInt(jobId),
+        syncBlocks,
+        audioFileName,
         granularity,
         speedToSave
       );
@@ -3630,7 +3783,7 @@ const SyncStudio = () => {
           style={{ width: `${leftPanelWidth}px`, minWidth: `${leftPanelWidth}px`, maxWidth: `${leftPanelWidth}px` }}
         >
           <div className="panel-header">
-            <h3><HiOutlineDocument size={18} style={{ marginRight: '6px', verticalAlign: 'middle' }} /> Page {currentSectionIndex + 1}</h3>
+            <h3><HiOutlineDocument size={18} style={{ marginRight: '6px', verticalAlign: 'middle' }} /> Page {currentPageNumber}</h3>
             <div className="page-nav-buttons">
               <button 
                 onClick={() => handleSectionChange(Math.max(0, currentSectionIndex - 1))}
@@ -3646,7 +3799,9 @@ const SyncStudio = () => {
                   className="page-select"
                 >
                   {sections.map((s, i) => (
-                    <option key={i} value={i}>Page {i + 1}</option>
+                    <option key={i} value={i}>
+                      {s.title && !s.title.includes('Chapter') ? s.title : `Page ${s.pageNumber || i + 1}`}
+                    </option>
                   ))}
                 </select>
               )}
@@ -3696,10 +3851,23 @@ const SyncStudio = () => {
                     </option>
                   ))}
                 </select>
+                <label className="tts-speed-label" title="Faster TTS generation (Google Cloud TTS only)">
+                  TTS speed
+                  <select
+                    value={String(ttsSpeakingRate)}
+                    onChange={(e) => setTtsSpeakingRate(parseFloat(e.target.value))}
+                    className="tts-speed-select"
+                  >
+                    <option value="1">1x</option>
+                    <option value="1.25">1.25x</option>
+                    <option value="1.5">1.5x</option>
+                  </select>
+                </label>
                 <button 
                   onClick={handleGenerateAudio} 
                   disabled={generating || !pdfId}
                   className="btn-generate"
+                  title={`Generate TTS at ${granularity || 'sentence'} level (same as Kitaboo: one segment per ${granularity === 'word' ? 'word' : granularity === 'paragraph' ? 'paragraph' : 'sentence'})`}
                 >
                   {generating ? (
                     <>
@@ -3709,7 +3877,7 @@ const SyncStudio = () => {
                   ) : (
                     <>
                       <HiOutlineVolumeUp size={16} style={{ marginRight: '4px', verticalAlign: 'middle' }} />
-                      Generate TTS
+                      Generate TTS ({granularity || 'sentence'})
                     </>
                   )}
                 </button>
@@ -3717,6 +3885,18 @@ const SyncStudio = () => {
             </div>
 
             <div className="playback-controls">
+              <label className="playback-speed-label" title="Faster playback for TTS">
+                Speed
+                <select
+                  value={String(playbackSpeed)}
+                  onChange={(e) => setPlaybackSpeed(parseFloat(e.target.value))}
+                  className="playback-speed-select"
+                >
+                  <option value="1">1x</option>
+                  <option value="1.25">1.25x</option>
+                  <option value="1.5">1.5x</option>
+                </select>
+              </label>
               <button 
                 onClick={() => {
                   // CRITICAL: Clear all segment playback flags BEFORE toggling playback
@@ -3820,6 +4000,16 @@ const SyncStudio = () => {
             </div>
 
             <div className="auto-sync-controls">
+              <button
+                onClick={handleRunAlignment}
+                disabled={!audioUrl || !isReady || autoSyncing}
+                className="btn-align"
+                title="Run automatic alignment (Aeneas or linear spread), same as FXL Sync Studio"
+                style={{ marginRight: '10px' }}
+              >
+                <HiOutlineCalculator size={16} style={{ marginRight: '4px', verticalAlign: 'middle' }} />
+                {autoSyncing ? 'Aligning...' : 'Run alignment (auto)'}
+              </button>
               <button 
                 onClick={handleMagicSync}
                 disabled={!isReady || autoSyncing}
@@ -3966,8 +4156,8 @@ const SyncStudio = () => {
                   <span>Hold SPACEBAR to mark sentences {currentSentenceIndex + 1} / {parsedElements.filter(el => {
                     const pageMatch = el.id?.match(/page(\d+)/);
                     const elementPageNum = pageMatch ? parseInt(pageMatch[1]) : null;
-                    return (elementPageNum === (currentSectionIndex + 1)) || (el.sectionIndex === currentSectionIndex);
-                  }).filter(el => el.type === 'sentence' || el.type === 'paragraph').length} (Page {currentSectionIndex + 1})</span>
+                    return (elementPageNum === currentPageNumber) || (el.sectionIndex === currentSectionIndex);
+                  }).filter(el => el.type === 'sentence' || el.type === 'paragraph').length} (Page {currentPageNumber})</span>
                   <span className="counter">
                     {currentSentenceIndex} / {parsedElements.filter(e => e.type !== 'word').length}
                   </span>
@@ -4037,7 +4227,7 @@ const SyncStudio = () => {
           style={{ width: `${rightPanelWidth}px`, minWidth: `${rightPanelWidth}px`, maxWidth: `${rightPanelWidth}px` }}
         >
           <div className="panel-header">
-            <h3><HiOutlineClipboard size={18} style={{ marginRight: '6px', verticalAlign: 'middle' }} /> Page {currentSectionIndex + 1} Sync</h3>
+            <h3><HiOutlineClipboard size={18} style={{ marginRight: '6px', verticalAlign: 'middle' }} /> Page {currentPageNumber} Sync</h3>
             <div className="page-nav-buttons">
               <button 
                 onClick={() => handleSectionChange(Math.max(0, currentSectionIndex - 1))}
@@ -4046,7 +4236,7 @@ const SyncStudio = () => {
               >
                 <HiOutlineChevronLeft size={14} />
               </button>
-              <span className="page-indicator">{currentSectionIndex + 1} / {sections.length}</span>
+              <span className="page-indicator">Section {currentSectionIndex + 1} / {sections.length} (Page {currentPageNumber})</span>
               <button 
                 onClick={() => handleSectionChange(Math.min(sections.length - 1, currentSectionIndex + 1))}
                 disabled={currentSectionIndex >= sections.length - 1}
@@ -4066,7 +4256,17 @@ const SyncStudio = () => {
                 // Include words (for word granularity)
                 ...Object.entries(syncData.words).map(([id, data]) => ({ id, data }))
               ].filter(({ id, data }) => {
-                if (data.pageNumber !== currentSectionIndex + 1) return false;
+                // Determine element from parsedElements to get sectionIndex
+                const parsedElement = parsedElements.find(el => el.id === id);
+                
+                // CRITICAL FIX: In chapter mode, one section contains multiple pages.
+                // We should show elements that belong to the current section index,
+                // OR match the current page number (for backwards compatibility/single-page mode).
+                const isCorrectSection = parsedElement && parsedElement.sectionIndex === currentSectionIndex;
+                const isCorrectPage = data.pageNumber === currentPageNumber;
+                
+                if (!isCorrectSection && !isCorrectPage) return false;
+                
                 // Filter by granularity
                 let elementType = 'paragraph';
                 if (id.includes('_w')) {
@@ -4086,9 +4286,11 @@ const SyncStudio = () => {
               }).length} {granularity === 'word' ? 'words' : granularity === 'sentence' ? 'sentences' : 'paragraphs'}
             </span>
             <span className="stat">
-              <HiOutlineHashtag size={14} style={{ marginRight: '4px', verticalAlign: 'middle' }} /> {Object.entries(syncData.words).filter(([, data]) => 
-                data.pageNumber === currentSectionIndex + 1
-              ).length} words
+              <HiOutlineHashtag size={14} style={{ marginRight: '4px', verticalAlign: 'middle' }} /> {Object.entries(syncData.words).filter(([id, data]) => {
+                const parsedElement = parsedElements.find(el => el.id === id);
+                return (parsedElement && parsedElement.sectionIndex === currentSectionIndex) || 
+                       (data.pageNumber === currentPageNumber);
+              }).length} words
             </span>
           </div>
           
@@ -4100,8 +4302,16 @@ const SyncStudio = () => {
               ...Object.entries(syncData.words).map(([id, data]) => ({ id, data, source: 'words' }))
             ]
               .filter(({ id, data }) => {
-                // Filter by page number
-                if (data.pageNumber !== currentSectionIndex + 1) return false;
+                // Determine element from parsedElements to get sectionIndex
+                const parsedElement = parsedElements.find(el => el.id === id);
+                
+                // CRITICAL FIX: In chapter mode, one section contains multiple pages.
+                // We should show elements that belong to the current section index,
+                // OR match the current page number (for backwards compatibility/single-page mode).
+                const isCorrectSection = parsedElement && parsedElement.sectionIndex === currentSectionIndex;
+                const isCorrectPage = data.pageNumber === currentPageNumber;
+                
+                if (!isCorrectSection && !isCorrectPage) return false;
                 
                 // Filter by granularity (export level)
                 // Determine element type from ID pattern or parsedElements
@@ -4380,7 +4590,12 @@ const SyncStudio = () => {
               // Include words (for word granularity)
               ...Object.entries(syncData.words).map(([id, data]) => ({ id, data }))
             ].filter(({ id, data }) => {
-              if (data.pageNumber !== currentSectionIndex + 1) return false;
+              const parsedElement = parsedElements.find(el => el.id === id);
+              const isCorrectSection = parsedElement && parsedElement.sectionIndex === currentSectionIndex;
+              const isCorrectPage = data.pageNumber === currentPageNumber;
+              
+              if (!isCorrectSection && !isCorrectPage) return false;
+              
               // Filter by granularity
               let elementType = 'paragraph';
               if (id.includes('_w')) {
@@ -4399,7 +4614,7 @@ const SyncStudio = () => {
               return true;
             }).length === 0 && (
               <div className="empty-state">
-                <p>No {granularity === 'word' ? 'words' : granularity === 'sentence' ? 'sentences' : 'paragraphs'} found for Page {currentSectionIndex + 1}.</p>
+                <p>No {granularity === 'word' ? 'words' : granularity === 'sentence' ? 'sentences' : 'paragraphs'} found for Page {currentPageNumber}.</p>
                 <p>Text blocks will appear here once the page content is loaded.</p>
               </div>
             )}

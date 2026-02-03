@@ -129,36 +129,67 @@ export class AudioSyncService {
     return textChunks;
   }
 
-  // Generate TTS audio for text chunks
-  static async generateAudioForText(text, voice = 'standard', pdfId, chunkId) {
-    // Get active AI configuration
+  // Build voice config for TtsService from voice id or object
+  static _voiceConfig(voice) {
+    if (voice && typeof voice === 'object' && (voice.languageCode || voice.name || voice.ssmlGender)) {
+      return {
+        languageCode: voice.languageCode || 'en-US',
+        name: voice.name,
+        ssmlGender: voice.ssmlGender || 'NEUTRAL'
+      };
+    }
+    const id = String(voice || 'standard');
+    return { languageCode: 'en-US', ssmlGender: 'NEUTRAL' };
+  }
+
+  // Generate TTS audio for text chunks. Uses TtsService (Google Cloud) when available for speakingRate support; else gtts.
+  static async generateAudioForText(text, voice = 'standard', pdfId, chunkId, options = {}) {
+    await fs.mkdir(getTtsOutputDir(), { recursive: true }).catch(() => {});
+
+    const audioFileName = `audio_${pdfId}_${chunkId}_${uuidv4()}.mp3`;
+    const audioFilePath = path.join(getTtsOutputDir(), audioFileName);
+    const estimatedDuration = this.estimateAudioDurationIntelligent(text);
+    const speakingRate = options.speakingRate != null ? Number(options.speakingRate) : null;
+
+    // Prefer Google Cloud TTS (TtsService) when available — supports speakingRate for faster voice
+    const { TtsService } = await import('./TtsService.js');
+    const client = TtsService.getClient();
+    if (client && typeof client === 'object') {
+      const voiceConfig = this._voiceConfig(voice);
+      const result = await TtsService.synthesizePageAudio({
+        text,
+        audioOutPath: audioFilePath,
+        voice: voiceConfig,
+        speakingRate: speakingRate ?? 1.0,
+        durationScaleFactor: undefined
+      });
+      if (result.audioFilePath && (result.timings?.length || result.audioFilePath)) {
+        const duration = result.timings?.length
+          ? result.timings[result.timings.length - 1].endTimeSec
+          : TtsService.getMp3DurationSec(result.audioFilePath) ?? estimatedDuration;
+        return {
+          audioFilePath: result.audioFilePath,
+          audioFileName,
+          duration: Number(duration)
+        };
+      }
+    }
+
+    // Fallback: gtts (no speakingRate; use playback speed in UI for faster listening)
     const { AiConfigService } = await import('./aiConfigService.js');
     const aiConfig = await AiConfigService.getActiveConfiguration();
-    
     if (!aiConfig || !aiConfig.apiKey) {
       throw new Error('No active AI configuration found. Please configure AI settings first.');
     }
 
-    await fs.mkdir(getTtsOutputDir(), { recursive: true }).catch(() => {});
-    
-    const audioFileName = `audio_${pdfId}_${chunkId}_${uuidv4()}.mp3`;
-    const audioFilePath = path.join(getTtsOutputDir(), audioFileName);
-    
-    // Calculate estimated duration using intelligent estimation (like Java app)
-    const estimatedDuration = this.estimateAudioDurationIntelligent(text);
-    
     try {
-      // Try to use Google TTS (gtts library - free, no API key needed)
       const gttsModule = await import('gtts');
       const Gtts = gttsModule.default || gttsModule.gtts;
-      
-      const gttsInstance = new Gtts(text, 'en'); // Default to English
-      
+      const gttsInstance = new Gtts(text, 'en');
       await new Promise((resolve, reject) => {
         gttsInstance.save(audioFilePath, (err) => {
           if (err) {
             console.warn(`[Audio] Google TTS failed for block ${chunkId}, using estimation: ${err.message}`);
-            // Fallback: create silent audio file
             AudioSyncService.createSilentAudioFile(audioFilePath, estimatedDuration).then(() => resolve()).catch(() => resolve());
           } else {
             console.log(`[Audio] Generated TTS audio: ${audioFilePath} (${estimatedDuration}s)`);
@@ -168,12 +199,11 @@ export class AudioSyncService {
       });
     } catch (ttsError) {
       console.warn(`[Audio] TTS library not available, using estimation: ${ttsError.message}`);
-      // Fallback: create silent audio file with estimated duration
       await this.createSilentAudioFile(audioFilePath, estimatedDuration);
     }
 
     return {
-      audioFilePath: audioFilePath,
+      audioFilePath,
       audioFileName,
       duration: estimatedDuration
     };
@@ -232,39 +262,232 @@ export class AudioSyncService {
     });
   }
 
-  // Generate complete audio for all text chunks
-  static async generateCompleteAudio(textChunks, voice, pdfId, jobId) {
+  /**
+   * Generate one continuous TTS stream for all chunks (same as FXL: natural flow, one voice).
+   * Maps word-level timings back to each block. Used when Google Cloud TTS is available.
+   */
+  static async _generateNaturalCompleteAudio(textChunks, voice, pdfId, jobId, combinedAudioFilePath, options = {}) {
+    const { TtsService } = await import('./TtsService.js');
+    const fullText = textChunks.map(c => (c.text || '').trim()).filter(Boolean).join(' ');
+    if (!fullText) return null;
+
+    const voiceConfig = this._voiceConfig(voice);
+    const durationScaleFactor = parseFloat(process.env.TTS_DURATION_SCALE_FACTOR || process.env.SMIL_AUDIO_DURATION_FACTOR || '0.92', 10);
+    const speakingRate = options.speakingRate != null ? Number(options.speakingRate) : 1.0;
+
+    const ttsResult = await TtsService.synthesizePageAudio({
+      text: fullText,
+      audioOutPath: combinedAudioFilePath,
+      voice: voiceConfig,
+      durationScaleFactor: Number.isFinite(durationScaleFactor) ? durationScaleFactor : 0.92,
+      speakingRate
+    });
+
+    if (!ttsResult.audioFilePath || !ttsResult.timings?.length) return null;
+
+    const timings = ttsResult.timings;
+    let wordIndex = 0;
     const audioSegments = [];
-    let currentTime = 0;
-    
-    // Create a combined audio file for the entire job
+
+    for (const chunk of textChunks) {
+      const blockText = (chunk.text || '').trim();
+      if (!blockText) continue;
+
+      const blockWords = blockText.match(/\S+/g) || [];
+      const wordCount = blockWords.length;
+      if (wordCount === 0) continue;
+
+      const startWordIdx = wordIndex;
+      const endWordIdx = Math.min(wordIndex + wordCount - 1, timings.length - 1);
+      if (startWordIdx >= timings.length) break;
+
+      const firstWordTiming = timings[startWordIdx];
+      const lastWordTiming = timings[endWordIdx];
+      const startTime = firstWordTiming.startTimeSec ?? 0;
+      const endTime = (lastWordTiming.endTimeSec ?? lastWordTiming.startTimeSec ?? 0) + 0.05;
+
+      const audioSync = await AudioSyncModel.create({
+        pdfDocumentId: pdfId,
+        conversionJobId: jobId,
+        pageNumber: chunk.pageNumber ?? 1,
+        blockId: chunk.id,
+        startTime: Number(startTime.toFixed(3)),
+        endTime: Number(endTime.toFixed(3)),
+        audioFilePath: combinedAudioFilePath,
+        notes: `Natural TTS (single stream), voice: ${typeof voice === 'object' ? voice?.name || 'default' : voice}`,
+        customText: chunk.text,
+        isCustomSegment: false
+      });
+
+      audioSegments.push({
+        id: audioSync.id,
+        pdfDocumentId: audioSync.pdf_document_id,
+        conversionJobId: audioSync.conversion_job_id,
+        pageNumber: audioSync.page_number,
+        blockId: audioSync.block_id,
+        startTime: audioSync.start_time,
+        endTime: audioSync.end_time,
+        audioFilePath: audioSync.audio_file_path,
+        notes: audioSync.notes,
+        customText: audioSync.custom_text,
+        isCustomSegment: audioSync.is_custom_segment,
+        text: chunk.text,
+        audioUrl: `/api/audio-sync/${audioSync.id}/audio`
+      });
+
+      wordIndex = endWordIdx + 1;
+    }
+
+    return audioSegments;
+  }
+
+  /**
+   * One continuous gtts generation for full text, then assign block times by word proportion.
+   * Avoids "word ... word ... word" staccato when using free gtts (no per-word clips).
+   */
+  static async _generateNaturalCompleteAudioWithGtts(textChunks, voice, pdfId, jobId, combinedAudioFilePath) {
+    const fullText = textChunks.map(c => (c.text || '').trim()).filter(Boolean).join(' ');
+    if (!fullText) return null;
+
+    const { AiConfigService } = await import('./aiConfigService.js');
+    const aiConfig = await AiConfigService.getActiveConfiguration();
+    if (!aiConfig || !aiConfig.apiKey) return null;
+
+    let gtts;
+    try {
+      const gttsModule = await import('gtts');
+      gtts = gttsModule.default || gttsModule.gtts;
+    } catch (e) {
+      console.warn('[Audio] gtts not available for natural fallback:', e?.message);
+      return null;
+    }
+
+    await fs.mkdir(path.dirname(combinedAudioFilePath), { recursive: true }).catch(() => {});
+
+    return new Promise((resolve, reject) => {
+      const gttsInstance = new gtts(fullText, 'en');
+      gttsInstance.save(combinedAudioFilePath, async (err) => {
+        if (err) {
+          reject(err);
+          return;
+        }
+        try {
+          const { TtsService } = await import('./TtsService.js');
+          let durationSec = TtsService.getMp3DurationSec(combinedAudioFilePath);
+          if (durationSec == null || durationSec <= 0) {
+            const wordCount = fullText.split(/\s+/).filter(Boolean).length;
+            durationSec = Math.max(1, (wordCount / 150) * 60);
+          }
+
+          const totalWords = fullText.split(/\s+/).filter(Boolean).length;
+          let currentTime = 0;
+          const audioSegments = [];
+
+          for (const chunk of textChunks) {
+            const blockText = (chunk.text || '').trim();
+            if (!blockText) continue;
+            const blockWords = blockText.match(/\S+/g) || [];
+            const wordCount = blockWords.length;
+            if (wordCount === 0) continue;
+
+            const chunkDuration = totalWords > 0 ? (durationSec * wordCount) / totalWords : durationSec / textChunks.length;
+            const startTime = Number(currentTime.toFixed(3));
+            const endTime = Number((currentTime + chunkDuration).toFixed(3));
+            currentTime += chunkDuration;
+
+            const audioSync = await AudioSyncModel.create({
+              pdfDocumentId: pdfId,
+              conversionJobId: jobId,
+              pageNumber: chunk.pageNumber ?? 1,
+              blockId: chunk.id,
+              startTime,
+              endTime,
+              audioFilePath: combinedAudioFilePath,
+              notes: 'Natural TTS (gtts single stream)',
+              customText: chunk.text,
+              isCustomSegment: false
+            });
+
+            audioSegments.push({
+              id: audioSync.id,
+              pdfDocumentId: audioSync.pdf_document_id,
+              conversionJobId: audioSync.conversion_job_id,
+              pageNumber: audioSync.page_number,
+              blockId: audioSync.block_id,
+              startTime: audioSync.start_time,
+              endTime: audioSync.end_time,
+              audioFilePath: audioSync.audio_file_path,
+              notes: audioSync.notes,
+              customText: audioSync.custom_text,
+              isCustomSegment: audioSync.is_custom_segment,
+              text: chunk.text,
+              audioUrl: `/api/audio-sync/${audioSync.id}/audio`
+            });
+          }
+          console.log(`[Audio] Natural gtts: one continuous stream, ${audioSegments.length} blocks`);
+          resolve(audioSegments);
+        } catch (e) {
+          reject(e);
+        }
+      });
+    });
+  }
+
+  // Generate complete audio for all text chunks
+  static async generateCompleteAudio(textChunks, voice, pdfId, jobId, options = {}) {
     const { getTtsOutputDir } = await import('../config/fileStorage.js');
     const combinedAudioFileName = `combined_audio_${jobId}.mp3`;
     const combinedAudioFilePath = path.join(getTtsOutputDir(), combinedAudioFileName);
-    
-    // Store individual audio file paths for concatenation
+    await fs.mkdir(path.dirname(combinedAudioFilePath), { recursive: true }).catch(() => {});
+
+    // 1) Prefer one continuous TTS call (natural flow, same as FXL) when Google Cloud TTS is available
+    const { TtsService } = await import('./TtsService.js');
+    const client = TtsService.getClient();
+    if (client && typeof client === 'object' && textChunks.length > 0) {
+      const naturalSegments = await this._generateNaturalCompleteAudio(
+        textChunks, voice, pdfId, jobId, combinedAudioFilePath, options
+      );
+      if (naturalSegments && naturalSegments.length > 0) {
+        console.log(`[Audio] Natural TTS: one continuous stream, ${naturalSegments.length} blocks (same as FXL)`);
+        return naturalSegments;
+      }
+    }
+
+    // 2) One continuous gtts for full text (no per-word clips → natural flow)
+    try {
+      const gttsSegments = await this._generateNaturalCompleteAudioWithGtts(
+        textChunks, voice, pdfId, jobId, combinedAudioFilePath
+      );
+      if (gttsSegments && gttsSegments.length > 0) return gttsSegments;
+    } catch (e) {
+      console.warn('[Audio] Natural gtts path failed, using per-chunk fallback:', e?.message);
+    }
+
+    // 3) Fallback: per-chunk generation then concatenate (only if natural paths unavailable)
+    const audioSegments = [];
+    let currentTime = 0;
     const individualAudioFiles = [];
+    const ttsOptions = { speakingRate: options.speakingRate };
 
     for (const chunk of textChunks) {
       try {
-        const audio = await this.generateAudioForText(chunk.text, voice, pdfId, chunk.id);
+        const audio = await this.generateAudioForText(chunk.text, voice, pdfId, chunk.id, ttsOptions);
         individualAudioFiles.push(audio.audioFilePath);
-        
+
         const audioSync = await AudioSyncModel.create({
           pdfDocumentId: pdfId,
           conversionJobId: jobId,
           pageNumber: chunk.pageNumber,
-          blockId: chunk.id, // Use the actual block ID, not chunk_ prefix
+          blockId: chunk.id,
           startTime: currentTime,
           endTime: currentTime + audio.duration,
-          audioFilePath: combinedAudioFilePath, // All blocks use the same combined file
+          audioFilePath: combinedAudioFilePath,
           notes: `Generated with voice: ${voice}`,
           customText: chunk.text,
           isCustomSegment: false
         });
 
-        // Convert database fields to camelCase for frontend
-        const segmentDTO = {
+        audioSegments.push({
           id: audioSync.id,
           pdfDocumentId: audioSync.pdf_document_id,
           conversionJobId: audioSync.conversion_job_id,
@@ -278,83 +501,53 @@ export class AudioSyncService {
           isCustomSegment: audioSync.is_custom_segment,
           text: chunk.text,
           audioUrl: `/api/audio-sync/${audioSync.id}/audio`
-        };
-
-        audioSegments.push(segmentDTO);
+        });
 
         currentTime += audio.duration;
       } catch (error) {
         console.error(`Error generating audio for chunk ${chunk.id}:`, error);
       }
     }
-    
+
     // Concatenate all individual audio files into one combined file
     if (individualAudioFiles.length > 0) {
       try {
-        // Use ffmpeg to concatenate audio files
         const fluentFfmpeg = await import('fluent-ffmpeg');
         const ffmpeg = fluentFfmpeg.default;
         const ffmpegStatic = await import('ffmpeg-static');
-        
-        if (ffmpegStatic.default) {
-          ffmpeg.setFfmpegPath(ffmpegStatic.default);
-        }
-        
-        // Create a temporary file list for ffmpeg concat
+        if (ffmpegStatic.default) ffmpeg.setFfmpegPath(ffmpegStatic.default);
+
         const concatListPath = path.join(path.dirname(combinedAudioFilePath), `concat_list_${jobId}.txt`);
         const concatListContent = individualAudioFiles
           .map(filePath => `file '${filePath.replace(/'/g, "'\\''")}'`)
           .join('\n');
-        
         await fs.writeFile(concatListPath, concatListContent, 'utf8');
-        
-        // Concatenate using ffmpeg
+
         await new Promise((resolve, reject) => {
           ffmpeg(concatListPath)
             .inputOptions(['-f', 'concat', '-safe', '0'])
-            .outputOptions(['-c', 'copy']) // Copy audio codec to avoid re-encoding
+            .outputOptions(['-c', 'copy'])
             .output(combinedAudioFilePath)
             .on('end', async () => {
-              console.log(`[Audio] Successfully created combined audio file: ${combinedAudioFilePath}`);
-              // Clean up concat list file
               await fs.unlink(concatListPath).catch(() => {});
-              // Optionally clean up individual files after concatenation
-              // Uncomment if you want to delete individual files:
-              // for (const filePath of individualAudioFiles) {
-              //   await fs.unlink(filePath).catch(() => {});
-              // }
               resolve();
             })
             .on('error', async (err) => {
               console.error(`[Audio] FFmpeg concatenation error:`, err);
-              // Fallback: copy first file as combined file
               if (individualAudioFiles.length > 0) {
                 try {
                   await fs.copyFile(individualAudioFiles[0], combinedAudioFilePath);
-                  console.log(`[Audio] Fallback: Copied first audio file as combined file`);
                   await fs.unlink(concatListPath).catch(() => {});
-                  resolve();
-                } catch (copyError) {
-                  await fs.unlink(concatListPath).catch(() => {});
-                  reject(copyError);
-                }
-              } else {
-                await fs.unlink(concatListPath).catch(() => {});
-                reject(err);
-              }
+                } catch (e) { await fs.unlink(concatListPath).catch(() => {}); }
+                resolve();
+              } else reject(err);
             })
             .run();
         });
       } catch (error) {
         console.error(`[Audio] Error creating combined audio file:`, error);
-        // Fallback: copy first file if available
         if (individualAudioFiles.length > 0) {
-          try {
-            await fs.copyFile(individualAudioFiles[0], combinedAudioFilePath);
-            console.log(`[Audio] Fallback: Copied first audio file as combined file`);
-          } catch (copyError) {
-            console.error(`[Audio] Fallback copy also failed:`, copyError);
-          }
+          try { await fs.copyFile(individualAudioFiles[0], combinedAudioFilePath); } catch (_) {}
         }
       }
     }

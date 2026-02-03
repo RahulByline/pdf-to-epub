@@ -46,7 +46,8 @@ router.post('/upload', upload.single('file'), async (req, res) => {
       }, 201);
     } else {
       // Handle single PDF - convert to EPUB3
-      const response = await PdfService.uploadAndAnalyzePdf(file);
+      const layoutType = req.body.layoutType || 'REFLOWABLE';
+      const response = await PdfService.uploadAndAnalyzePdf(file, { layoutType });
       return successResponse(res, response, 201);
     }
   } catch (error) {

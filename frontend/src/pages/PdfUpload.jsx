@@ -4,6 +4,7 @@ import { pdfService } from '../services/pdfService';
 
 const PdfUpload = () => {
   const [file, setFile] = useState(null);
+  const [layoutType, setLayoutType] = useState('REFLOWABLE');
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
@@ -37,7 +38,7 @@ const PdfUpload = () => {
     setSuccess('');
 
     try {
-      const response = await pdfService.uploadPdf(file);
+      const response = await pdfService.uploadPdf(file, layoutType);
       console.log('Upload successful:', response);
       setSuccess('PDF uploaded successfully!');
       setTimeout(() => {
@@ -72,6 +73,21 @@ const PdfUpload = () => {
               onChange={handleFileChange}
               required
             />
+          </div>
+
+          <div className="form-group">
+            <label>Layout Type</label>
+            <select 
+              value={layoutType} 
+              onChange={(e) => setLayoutType(e.target.value)}
+              className="form-control"
+            >
+              <option value="REFLOWABLE">Reflowable (EPUB 3)</option>
+              <option value="FIXED_LAYOUT">Fixed Layout (FXL)</option>
+            </select>
+            <p style={{ fontSize: '12px', color: '#666', marginTop: '5px' }}>
+              Select 'Fixed Layout' for high-fidelity conversion with precise positioning.
+            </p>
           </div>
 
           <button

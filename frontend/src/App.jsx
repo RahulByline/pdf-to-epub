@@ -14,6 +14,8 @@ import AiConfig from './pages/AiConfig';
 import TtsManagement from './pages/TtsManagement';
 import EpubImageEditorPage from './pages/EpubImageEditorPage';
 import ChapterSelector from './pages/ChapterSelector';
+import KitabooZoningStudio from './pages/KitabooZoningStudio';
+import FxlSyncStudio from './pages/FxlSyncStudio';
 import ApiDebugger from './components/ApiDebugger';
 
 function App() {
@@ -34,6 +36,8 @@ function App() {
           <Route path="epub-image-editor/:jobId" element={<EpubImageEditorPage />} />
           <Route path="ai-config" element={<AiConfig />} />
           <Route path="tts-management" element={<TtsManagement />} />
+          <Route path="kitaboo-studio/:jobId" element={<KitabooZoningStudio />} />
+          <Route path="fxl-sync-studio/:jobId" element={<FxlSyncStudio />} />
           <Route path="api-debugger" element={<ApiDebugger />} />
         </Route>
         </Routes>

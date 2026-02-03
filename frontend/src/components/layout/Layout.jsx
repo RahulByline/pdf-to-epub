@@ -17,9 +17,11 @@ const Layout = () => {
   const navigate = useNavigate();
   const location = useLocation();
 
-  // Hide sidebar for full-screen pages like Sync Studio and EPUB Image Editor
+  // Hide sidebar and nav for full-screen pages (Sync Studio, EPUB Image Editor, FXL Zoning Studio, FXL Sync Studio)
   const isFullScreenPage = location.pathname.startsWith('/sync-studio') || 
-                           location.pathname.startsWith('/epub-image-editor');
+                           location.pathname.startsWith('/epub-image-editor') ||
+                           location.pathname.startsWith('/kitaboo-studio') ||
+                           location.pathname.startsWith('/fxl-sync-studio');
 
   const handleLogout = () => {
     localStorage.removeItem('token');

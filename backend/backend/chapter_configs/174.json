@@ -1,0 +1,19 @@
+{
+  "documentId": 174,
+  "chapters": [
+    {
+      "title": "Chapter 1",
+      "startPage": 6,
+      "endPage": 9,
+      "pageType": "regular"
+    },
+    {
+      "title": "Chapter 2",
+      "startPage": 10,
+      "endPage": 11,
+      "pageType": "regular"
+    }
+  ],
+  "createdAt": "2026-01-14T06:01:49.699Z",
+  "updatedAt": "2026-01-14T06:01:49.699Z"
+}

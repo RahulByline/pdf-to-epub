@@ -24,8 +24,10 @@ export class PdfService {
     return this.convertToDTO(pdf);
   }
 
-  static async uploadAndAnalyzePdf(file, audioFile = null) {
+  static async uploadAndAnalyzePdf(file, options = {}) {
     await ensureDirectories();
+    
+    const { audioFile = null, layoutType = 'REFLOWABLE' } = options;
     
     const uploadDir = getUploadDir();
     const fileName = uuidv4() + path.extname(file.originalname);
@@ -69,6 +71,7 @@ export class PdfService {
       hasMultiColumn: false,
       scannedPagesCount: 0,
       digitalPagesCount: totalPages,
+      layoutType,
       audioFilePath,
       audioFileName,
       audioSynced: false
@@ -232,6 +235,7 @@ export class PdfService {
       hasMultiColumn: pdf.has_multi_column,
       scannedPagesCount: pdf.scanned_pages_count,
       digitalPagesCount: pdf.digital_pages_count,
+      layoutType: pdf.layout_type,
       zipFileName: pdf.zip_file_name,
       zipFileGroupId: pdf.zip_file_group_id,
       audioFilePath: pdf.audio_file_path,

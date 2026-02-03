@@ -1,19 +1,62 @@
 /**
- * Aeneas Forced Alignment Service
- * 
- * This service provides automated audio-text synchronization using the Aeneas
- * forced aligner. It processes XHTML and MP3 files to generate precise
- * millisecond-level timestamps for each text segment.
- * 
- * Architecture:
- * 1. Text Normalization: Strips XHTML and creates a clean text file
- * 2. Acoustic Modeling: Aeneas "listens" to audio and breaks it into phonemes
- * 3. Mapping: Matches text to phonemes and calculates timestamps
- * 4. Database Injection: Returns timestamps linked to your IDs (page1_p1_s1_w1 or legacy p1_s1_w1)
- * 
- * Dependencies:
- * - Aeneas must be installed: pip install aeneas
- * - FFmpeg must be installed for audio processing
+ * Aeneas Forced Alignment Service (Kitaboo-style FXL Human Narration Sync)
+ *
+ * This service automates synchronization between human-narrated audio (MP3) and
+ * text content (XHTML) to produce millisecond-level timestamps for each segment,
+ * used by the Kitaboo reader for highlight-in-sync playback.
+ *
+ * =============================================================================
+ * PHASE 3 WORKFLOW (FXL highlight-in-sync with audio)
+ * =============================================================================
+ *
+ * 1. Text Normalization
+ *    Before alignment, text is cleaned and structured to match how it is spoken.
+ *    → XHTML stripping: JSDOM parses the page; only raw text from elements with
+ *      data-read-aloud="true" is extracted.
+ *    → Whitespace cleaning: normalizeForAeneas() replaces tabs, newlines, and
+ *      multiple spaces with a single space (must match Aeneas internal normalization).
+ *    → Atomic segmenting: each line in the .txt file is one atomic segment
+ *      (sentence or word); idMap holds unique IDs (e.g. p1_z1_s0, page1_p1_s1).
+ *
+ * 2. Acoustic Modeling (Aeneas)
+ *    Aeneas bridges audio waveform and normalized text.
+ *    → Phoneme mapping: audio split into phonemes and matched to text segments.
+ *    → Timing: outputs JSON with begin/end for every fragment.
+ *    → Sliding window + score-based matching in mapFragmentsToIds(): prevents
+ *      jump-ahead when text is repeated (e.g. title on multiple pages).
+ *
+ * 3. Pause Detection (ElevenLabs Fix)
+ *    TTS (e.g. ElevenLabs) has natural pauses that aligners can misinterpret.
+ *    → Pre-roll: detect initial dead air; clamp segment start so highlight does
+ *      not start before the voice begins (no offset applied; Aeneas already aligned).
+ *    → Natural gap adjustment: adjustForElevenLabsPauses() finds silence ≥150ms
+ *      between sentences and snaps the previous highlight END to the START of
+ *      the silence for a natural visual transition.
+ *
+ * 4. Exclusion Logic
+ *    Prevents sync drift by skipping text that is not read aloud.
+ *    → Pattern matching: defaultExcludePatterns (toc, header, footer, page-number,
+ *      nav, menu, metadata, etc.) and optional excludePatterns / excludeIds.
+ *    → Explicit attributes: data-read-aloud="false" or data-should-sync="false"
+ *      on XHTML elements exclude them from alignment text.
+ *
+ * =============================================================================
+ * KITABOO CRITICAL FIXES (drift, delay, jump-ahead)
+ * =============================================================================
+ *
+ * - normalizeAudio(): VBR → CBR WAV (PCM 16-bit, mono, 16kHz).
+ * - extractTextFragments(): data-read-aloud="true" only; exclusion patterns/attrs.
+ * - detectSilencePeriods() / snapToNearestSilence() / adjustForElevenLabsPauses().
+ * - propagateWordTimings(): weighted chars, MIN_WORD_DURATION, WORD_PADDING.
+ * - mapFragmentsToIds(): sliding window, score-based matching, no jump-ahead.
+ *
+ * =============================================================================
+ * PIPELINE
+ * =============================================================================
+ * autoSync(): extract → normalize audio → Aeneas → mapFragmentsToIds → refine → word propagation.
+ * alignPlainSegments(): FXL zones; 1-to-1 sequential mapping (no XHTML).
+ *
+ * Dependencies: Aeneas (pip install aeneas), eSpeak NG, FFmpeg.
  */
 
 import { exec } from 'child_process';
@@ -98,8 +141,9 @@ class AeneasService {
     }
     
     try {
-      // Detect silence periods (especially at start and between sentences)
-      const silencePeriods = await this.detectSilencePeriods(audioPath, -35, 0.1); // Lower threshold for ElevenLabs
+      // Kitaboo critical fix #3: -35dB threshold for human/TTS pause detection
+      const SILENCE_THRESHOLD_DB = -35;
+      const silencePeriods = await this.detectSilencePeriods(audioPath, SILENCE_THRESHOLD_DB, 0.1);
       
       if (silencePeriods.length === 0) {
         return sentences;
@@ -121,37 +165,43 @@ class AeneasService {
       const preRollEnd = preRollSilence ? preRollSilence.end : 0;
       
       if (preRollEnd > 0) {
-        console.log(`[AeneasService] Detected ${(preRollEnd * 1000).toFixed(0)}ms pre-roll silence, but Aeneas already accounts for it in alignment`);
-        console.log(`[AeneasService] Not applying pre-roll offset (would cause timestamps to be too late)`);
+        console.log(`[AeneasService] Detected ${(preRollEnd * 1000).toFixed(0)}ms pre-roll silence (Phase 3: ensure highlight does not start before voice)`);
       }
-      
-      // CRITICAL FIX: No pre-roll offset - Aeneas handles it correctly
-      const preRollOffset = 0;
-      
+
+      // Phase 3: Pre-roll — ensure no highlight starts before the voice begins (no "dead air" highlight).
+      // We do NOT add an offset to all timestamps (Aeneas already accounts for that).
+      // We only clamp any segment that would start before preRollEnd so it starts at preRollEnd.
+      const voiceStartTime = preRollEnd;
+
       for (let i = 0; i < sentences.length; i++) {
         const sentence = sentences[i];
-        // CRITICAL FIX: Don't add any offset - Aeneas already aligned correctly
         let adjustedStart = sentence.startTime;
         let adjustedEnd = sentence.endTime;
+
+        // Pre-roll clamp: do not start highlight before voice begins
+        if (voiceStartTime > 0 && adjustedStart < voiceStartTime) {
+          adjustedStart = voiceStartTime;
+          if (adjustedEnd < adjustedStart) adjustedEnd = adjustedStart + 0.1;
+        }
         
         // Check for pause between this sentence and the next
         if (i < sentences.length - 1) {
           const nextSentence = sentences[i + 1];
           const gap = nextSentence.startTime - sentence.endTime;
           
-          // If there's a gap, check if there's silence in that gap
+          // If there's a gap, check if there's silence in that gap (Phase 3: natural gap ≥150ms)
           if (gap > 0.1) {
-            const silenceInGap = silencePeriods.find(s => 
-              s.start >= sentence.endTime && 
+            const silenceInGap = silencePeriods.find(s =>
+              s.start >= sentence.endTime &&
               s.end <= nextSentence.startTime &&
-              (s.end - s.start) >= 0.15 // At least 150ms of silence
+              (s.end - s.start) >= 0.15   // At least 150ms of silence (ElevenLabs natural pause)
             );
-            
+
             if (silenceInGap) {
-              // Adjust end time to end of silence (more natural pause)
-              // Don't add preRollOffset here either - it's already 0
-              adjustedEnd = silenceInGap.end;
-              console.log(`[AeneasService] Adjusted sentence ${i + 1} end time for pause: ${(silenceInGap.end - sentence.endTime) * 1000}ms`);
+              // Phase 3: Snap previous highlight END to the START of the silence (not end).
+              // This creates a natural visual transition: highlight ends when silence begins.
+              adjustedEnd = silenceInGap.start;
+              console.log(`[AeneasService] Adjusted sentence ${i + 1} end time to silence start: ${(silenceInGap.start - sentence.endTime) * 1000}ms`);
             }
           }
         }
@@ -228,23 +278,22 @@ class AeneasService {
     const textLines = [];
     const idMap = [];
 
-    // CRITICAL FIX: Default exclusion patterns for unspoken content
-    // Can be disabled via disableDefaultExclusions option
+    // Kitaboo critical fix #2: Exclude unspoken content (TOC, headers, etc.) so timeline stays accurate
     const defaultExcludePatterns = disableDefaultExclusions ? [] : [
       /toc/i,                    // Table of Contents
       /table-of-contents/i,      // Table of Contents (hyphenated)
-      /contents/i,                // Contents page
+      /contents/i,               // Contents page
       /chapter-index/i,          // Chapter index
       /chapter-idx/i,            // Chapter index (abbreviated)
-      /^nav/i,                    // Navigation elements
-      /^header/i,                 // Headers
-      /^footer/i,                 // Footers
-      /^sidebar/i,                // Sidebars
-      /^menu/i,                   // Menus
+      /^nav/i,                   // Navigation elements
+      /^header/i,                // Headers
+      /^footer/i,                // Footers
+      /^sidebar/i,               // Sidebars
+      /^menu/i,                  // Menus
       /page-number/i,            // Page numbers
-      /page-num/i,                // Page numbers (abbreviated)
-      /^skip/i,                   // Skip links
-      /^metadata/i                // Metadata
+      /page-num/i,               // Page numbers (abbreviated)
+      /^skip/i,                  // Skip links
+      /^metadata/i               // Metadata
     ];
     
     // Combine default and user-provided exclusion patterns
@@ -338,7 +387,7 @@ class AeneasService {
           if (!wordText) return;
 
           // Extract parentId for word elements
-          const wordParentMatch = wordId.match(/^((?:page\d+_)?p\d+_s\d+)_w\d+$/);
+          const wordParentMatch = wordId.match(/^((?:(?:chapter\d+_)?page\d+_)?p\d+_s\d+)_w\d+$/);
           const wordParentId = wordParentMatch ? wordParentMatch[1] : wordId.replace(/_w\d+$/, '');
 
           processedIds.add(wordId);
@@ -443,17 +492,27 @@ class AeneasService {
     const {
       language = 'eng',
       textType = 'plain',
-      outputFormat = 'json'
+      outputFormat = 'json',
+      abaNoZero = true,
+      abaPercentValue = 0.5
     } = options;
 
     const pythonCmd = await this.getPythonCommand();
 
     // Build Aeneas configuration string
-    const config = [
+    // Add boundary adjustment to prevent last segment stretching to end of audio (ghost segment)
+    const configParts = [
       `task_language=${language}`,
       `is_text_type=${textType}`,
       `os_task_file_format=${outputFormat}`
-    ].join('|');
+    ];
+    if (options.abaNoZero !== false) {
+      configParts.push('aba_no_zero=True'); // Prevent zero-length fragments at boundaries
+    }
+    if (options.abaPercentValue != null) {
+      configParts.push(`aba_percent_value=${Number(options.abaPercentValue)}`); // e.g. 0.5 to avoid stretching to silence
+    }
+    const config = configParts.join('|');
 
     // Build the command
     const cmd = `${pythonCmd} -m aeneas.tools.execute_task "${audioPath}" "${textPath}" "${config}" "${outputPath}"`;
@@ -571,7 +630,8 @@ class AeneasService {
     };
     
     let fragmentIndex = 0;
-    const TOLERANCE = 5; // Search 5 fragments ahead/behind for a better match
+    // Kitaboo critical fix #5: Sliding window to prevent jump-ahead (duplicate text matching wrong timestamp)
+    const TOLERANCE = 5; // Limit search to 5 segments around expected position
     
     // Calculate expected audio duration for timing validation
     const lastFragment = fragments[fragments.length - 1];
@@ -865,13 +925,10 @@ class AeneasService {
   }
 
   /**
-   * Auto-propagate word timings from sentence timings
-   * 
-   * ISSUE #3 FIX: Improved word timing with padding and better character weighting
-   * - Adds small buffer between words to account for natural pauses
-   * - Uses weighted character count (shorter words get minimum duration)
-   * - Accounts for punctuation pauses
-   * 
+   * Kitaboo critical fix #4: Advanced word-level refinement.
+   * Weighted character counts; minimum duration for short words (100–250ms);
+   * padding between words; extra pause after punctuation.
+   *
    * @param {Object[]} sentenceResults - Sentence-level alignment results
    * @param {string} xhtmlContent - Original XHTML to find word elements
    * @returns {Object[]} Word-level timings
@@ -882,11 +939,10 @@ class AeneasService {
 
     const wordResults = [];
     
-    // ISSUE #3 FIX: Configuration for word timing
-    // FIXED: Increased durations to prevent reading too fast in EPUB player
-    const MIN_WORD_DURATION = 0.25; // Minimum 250ms per word (was 150ms - too fast)
-    const WORD_PADDING = 0.12; // 120ms padding between words (was 50ms - too fast)
-    const PUNCTUATION_PAUSE = 0.2; // 200ms pause after punctuation (was 100ms)
+    // Kitaboo: minimum duration 100–250ms; padding and punctuation pauses
+    const MIN_WORD_DURATION = 0.25;   // 250ms per word (within 100–250ms range)
+    const WORD_PADDING = 0.12;        // 120ms between words
+    const PUNCTUATION_PAUSE = 0.2;    // 200ms after punctuation
 
     for (const sentence of sentenceResults) {
       const sentenceEl = doc.getElementById(sentence.id);
@@ -990,18 +1046,16 @@ class AeneasService {
   }
 
   /**
-   * ISSUE #1 FIX: Normalize audio to CBR WAV format
-   * 
-   * Converts VBR MP3 (like ElevenLabs) to CBR WAV to fix HTML5 audio timing drift
-   * 
+   * Kitaboo critical fix #1: Normalize audio to CBR WAV to fix sync drift.
+   * VBR files (e.g. ElevenLabs) cause audio and highlight to drift in HTML5 players.
+   *
    * @param {string} inputPath - Path to input audio file
    * @param {string} outputPath - Path to output normalized WAV file
    * @returns {Promise<string>} Path to normalized audio file
    */
   async normalizeAudio(inputPath, outputPath) {
     return new Promise((resolve, reject) => {
-      // Convert to CBR WAV: PCM 16-bit, mono, 16kHz (optimal for Aeneas)
-      // This fixes VBR timing issues in HTML5 audio
+      // CBR WAV: PCM 16-bit, mono, 16kHz — ensures player has precise duration per segment
       const cmd = `ffmpeg -i "${inputPath}" -codec:a pcm_s16le -ac 1 -ar 16000 -y "${outputPath}"`;
       
       console.log(`[AeneasService] Normalizing audio: ${inputPath} -> ${outputPath}`);
@@ -1110,8 +1164,13 @@ class AeneasService {
       
       // CRITICAL DEBUG: Log first few text segments to verify exclusion
       if (textLines.length > 0) {
-        console.log(`[AeneasService] First 3 text segments:`, textLines.slice(0, 3).map((t, i) => `${i + 1}. "${t.substring(0, 50)}..." (ID: ${idMap[i]?.id})`));
-        console.log(`[AeneasService] Last 3 text segments:`, textLines.slice(-3).map((t, i) => `${textLines.length - 2 + i}. "${t.substring(0, 50)}..." (ID: ${idMap[textLines.length - 3 + i]?.id})`));
+        const firstThree = textLines.slice(0, 3).map((t, i) => `${i}. "${t.substring(0, 50)}..." (ID: ${idMap[i]?.id ?? 'MISSING'})`);
+        const lastThree = textLines.slice(-3).map((t, i) => {
+          const idx = Math.max(0, Math.min(idMap.length - 1, textLines.length - 3 + i));
+          return `${idx}. "${t.substring(0, 50)}..." (ID: ${idMap[idx]?.id ?? 'MISSING'})`;
+        });
+        console.log(`[AeneasService] First 3 text segments:`, firstThree);
+        console.log(`[AeneasService] Last 3 text segments:`, lastThree);
       }
 
       // 2. Create text file for Aeneas
@@ -1121,7 +1180,9 @@ class AeneasService {
       const fragments = await this.executeAlignment(processedAudioPath, textPath, outputPath, {
         language,
         textType: 'plain',
-        outputFormat: 'json'
+        outputFormat: 'json',
+        abaNoZero: true,
+        abaPercentValue: 0.5
       });
 
       console.log(`[AeneasService] Aeneas returned ${fragments.length} fragments`);
@@ -1301,21 +1362,6 @@ class AeneasService {
             : 0
         }
       };
-
-      console.log(`[AeneasService] Auto-sync complete: ${finalSentences.length} sentences, ${words.length} words`);
-
-      return {
-        sentences: finalSentences,
-        words,
-        stats: {
-          totalSentences: finalSentences.length,
-          totalWords: words.length,
-          totalDuration: finalSentences.length > 0 
-            ? finalSentences[finalSentences.length - 1].endTime - finalSentences[0].startTime 
-            : 0
-        }
-      };
-
     } catch (error) {
       console.error('[AeneasService] Auto-sync failed:', error);
       
@@ -1330,8 +1376,193 @@ class AeneasService {
   }
 
   /**
-   * Batch process multiple pages
+   * Align plain text segments (e.g. Kitaboo zones) to human-narrated audio.
+   * Used for professional human narration sync: one segment per zone/sentence.
    * 
+   * CRITICAL FIX: For human narration, use SEQUENTIAL mapping instead of complex text matching.
+   * Human narration alignment is different from XHTML extraction:
+   * - We pass N segments in a specific order
+   * - Aeneas returns N fragments in the same order
+   * - 1-to-1 index-based mapping is correct and reliable
+   * 
+   * @param {string} audioPath - Path to human-recorded MP3/WAV
+   * @param {Array<{id: string, text: string}>} segments - Zones/segments in reading order
+   * @param {Object} options - { language }
+   * @returns {Promise<Array<{id: string, startTime: number, endTime: number}>>}
+   */
+  async alignPlainSegments(audioPath, segments, options = {}) {
+    if (typeof audioPath !== 'string' || audioPath.length === 0) {
+      throw new Error(`Invalid audioPath: ${audioPath}`);
+    }
+    const { language = 'eng', applySilenceSnapping = true } = options;
+    if (!segments || segments.length === 0) {
+      return [];
+    }
+    const hasAeneas = await this.checkAeneasInstalled();
+    if (!hasAeneas) {
+      throw new Error('Aeneas is not installed. Install Python 3.9+, pip install aeneas, eSpeak NG, and FFmpeg for human narration alignment.');
+    }
+    const sessionId = uuidv4().slice(0, 8);
+    const textPath = path.join(this.tempDir, `kitaboo_text_${sessionId}.txt`);
+    const outputPath = path.join(this.tempDir, `kitaboo_out_${sessionId}.json`);
+    const normalizedAudioPath = path.join(this.tempDir, `kitaboo_norm_${sessionId}.wav`);
+    let processedAudioPath = audioPath;
+    try {
+      const audioExt = path.extname(audioPath).toLowerCase();
+      if (audioExt !== '.wav') {
+        processedAudioPath = await this.normalizeAudio(audioPath, normalizedAudioPath);
+      }
+    } catch (e) {
+      console.warn('[AeneasService] Human audio normalization failed, using original:', e.message);
+      processedAudioPath = audioPath;
+    }
+    const normalized = segments
+      .map(s => ({ id: s.id, text: (s.text || '').replace(/\s+/g, ' ').trim() }))
+      .filter(s => s.text.length > 0);
+    const textLines = normalized.map(s => s.text);
+    if (textLines.length === 0) {
+      return [];
+    }
+    await this.createTextFile(textLines, textPath);
+    const fragments = await this.executeAlignment(processedAudioPath, textPath, outputPath, {
+      language,
+      textType: 'plain',
+      outputFormat: 'json',
+      abaNoZero: true,
+      abaPercentValue: 0.5
+    });
+    
+    // CRITICAL FIX: Use SEQUENTIAL 1-to-1 mapping for human narration
+    // Don't use mapFragmentsToIds which has complex text matching that fails for human speech
+    // Aeneas returns fragments in the same order as our input text segments
+    const results = [];
+    
+    console.log(`[AeneasService] Human narration: ${fragments.length} fragments for ${normalized.length} segments`);
+    
+    // Log first few fragments for debugging
+    if (fragments.length > 0) {
+      console.log(`[AeneasService] First 3 Aeneas fragments:`, fragments.slice(0, 3).map((f, i) => ({
+        index: i,
+        begin: f.begin,
+        end: f.end,
+        text: (f.lines?.[0] || '').substring(0, 40)
+      })));
+    }
+    
+    // Sequential mapping: fragment[i] corresponds to segment[i]
+    for (let i = 0; i < normalized.length; i++) {
+      const segment = normalized[i];
+
+      if (i < fragments.length) {
+        const fragment = fragments[i];
+        let startTime = parseFloat(fragment.begin);
+        let endTime = parseFloat(fragment.end);
+
+        results.push({
+          id: segment.id,
+          text: segment.text,
+          startTime: startTime,
+          endTime: endTime,
+          confidence: 0.9 // Aeneas is a forced aligner, assume high confidence
+        });
+
+        console.log(`[AeneasService] Segment ${i} (${segment.id}): ${startTime.toFixed(3)}s - ${endTime.toFixed(3)}s`);
+      } else {
+        // Edge case: more segments than fragments (shouldn't happen with proper alignment)
+        const lastFrag = fragments[fragments.length - 1];
+        const fallbackStart = parseFloat(lastFrag?.end || 0);
+        const fallbackEnd = fallbackStart + 1.0;
+
+        console.warn(`[AeneasService] ⚠️  No fragment for segment ${i} (${segment.id}), using fallback timing`);
+
+        results.push({
+          id: segment.id,
+          text: segment.text,
+          startTime: fallbackStart,
+          endTime: fallbackEnd
+        });
+      }
+    }
+
+    // Cap ghost segments (zero duration or stretched to end of audio) so SMIL stays valid
+    const GHOST_MAX_DURATION_SEC = 60;
+    const validDurations = results.filter(r => (r.endTime - r.startTime) > 0.01 && (r.endTime - r.startTime) < GHOST_MAX_DURATION_SEC);
+    const avgDuration = validDurations.length > 0
+      ? validDurations.reduce((s, r) => s + (r.endTime - r.startTime), 0) / validDurations.length
+      : 5.0;
+    results.forEach((r, i) => {
+      let dur = r.endTime - r.startTime;
+      if (dur < 0.01) {
+        r.endTime = r.startTime + 0.1;
+        console.warn(`[AeneasService] Segment ${i} (${r.id}): zero duration, set to 0.1s`);
+      } else if (dur > GHOST_MAX_DURATION_SEC && dur > avgDuration * 3) {
+        const capEnd = r.startTime + Math.min(GHOST_MAX_DURATION_SEC, Math.max(avgDuration * 2, 10));
+        r.endTime = capEnd;
+        console.warn(`[AeneasService] Segment ${i} (${r.id}): ghost segment capped from ${dur.toFixed(1)}s to ${(capEnd - r.startTime).toFixed(1)}s`);
+      }
+    });
+
+    // Redistribute collapsed segments: when many have same start (Aeneas ran out of audio),
+    // spread them proportionally from last valid end to audio end instead of stacking at end
+    let audioDuration = null;
+    try {
+      const { execSync } = await import('child_process');
+      const out = execSync(
+        `ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "${processedAudioPath}"`,
+        { encoding: 'utf8' }
+      ).trim();
+      audioDuration = parseFloat(out);
+    } catch (_) {}
+    if (audioDuration != null && audioDuration > 0 && results.length >= 2) {
+      const byStart = {};
+      results.forEach((r, i) => {
+        const k = (r.startTime || 0).toFixed(2);
+        if (!byStart[k]) byStart[k] = [];
+        byStart[k].push(i);
+      });
+      const collapsedKeys = Object.keys(byStart).filter(k => byStart[k].length >= 5);
+      if (collapsedKeys.length > 0) {
+        let lastValidEnd = 0;
+        for (let i = 0; i < results.length; i++) {
+          const k = (results[i].startTime || 0).toFixed(2);
+          if (!collapsedKeys.includes(k) && (results[i].endTime - results[i].startTime) > 0.5) {
+            lastValidEnd = Math.max(lastValidEnd, results[i].endTime || 0);
+          }
+        }
+        const collapsedIndices = collapsedKeys.flatMap(k => byStart[k]).sort((a, b) => a - b);
+        const remTime = Math.max(0, audioDuration - lastValidEnd);
+        if (collapsedIndices.length > 0 && remTime > 0.5) {
+          const step = remTime / collapsedIndices.length;
+          collapsedIndices.forEach((idx, i) => {
+            results[idx].startTime = lastValidEnd + i * step;
+            results[idx].endTime = lastValidEnd + (i + 1) * step;
+          });
+          console.log(`[AeneasService] Redistributed ${collapsedIndices.length} collapsed segments across ${remTime.toFixed(1)}s`);
+        }
+      }
+    }
+
+    // Phase 3 (Kitaboo Secret): Silence snapping on full narration so highlights don't cut mid-breath
+    let finalResults = results;
+    if (applySilenceSnapping && results.length > 0) {
+      finalResults = await this.refinePlainSegmentResults(processedAudioPath, results, 0.3);
+    }
+
+    try {
+      await fs.unlink(textPath).catch(() => {});
+      await fs.unlink(outputPath).catch(() => {});
+      if (processedAudioPath === normalizedAudioPath) {
+        await fs.unlink(normalizedAudioPath).catch(() => {});
+      }
+    } catch (e) {}
+    
+    console.log(`[AeneasService] Human narration alignment complete: ${finalResults.length} segments mapped`);
+    return finalResults.map(r => ({ id: r.id, startTime: r.startTime, endTime: r.endTime }));
+  }
+
+  /**
+   * Batch process multiple pages
+   *
    * This is the "300-page book in 15 minutes" feature
    * 
    * @param {string} audioPath - Path to combined audio file
@@ -1531,15 +1762,11 @@ class AeneasService {
     console.log('[AeneasService] Starting zero-crossing refinement...');
     
     try {
-      // Use ffprobe to detect silence in audio
-      // ffprobe -f lavfi -i "amovie=audio.mp3,astats=metadata=1:reset=1" -show_entries frame=pkt_pts_time:frame_tags=lavfi.astats.Overall.RMS_level -of json
-      // This detects RMS (Root Mean Square) levels - low RMS = silence
-      
-      const silenceThreshold = -40; // dB threshold for silence (adjustable)
+      // Kitaboo critical fix #3: -35dB threshold for human/TTS pause detection
+      const SILENCE_THRESHOLD_DB = -35;
       const minSilenceDuration = 0.05; // Minimum 50ms of silence to count
       
-      // Get silence periods using ffprobe
-      const silencePeriods = await this.detectSilencePeriods(audioPath, silenceThreshold, minSilenceDuration);
+      const silencePeriods = await this.detectSilencePeriods(audioPath, SILENCE_THRESHOLD_DB, minSilenceDuration);
       
       if (silencePeriods.length === 0) {
         console.log('[AeneasService] No silence periods detected, skipping refinement');
@@ -1597,20 +1824,21 @@ class AeneasService {
   }
   
   /**
-   * ISSUE #2 FIX: Detect silence periods in audio using ffprobe
-   * 
+   * Kitaboo critical fix #3: Detect silence in audio (e.g. -35dB threshold).
+   * Used for silence snapping and human/TTS pause handling.
+   *
    * @param {string} audioPath - Path to audio file
-   * @param {number} threshold - RMS threshold in dB (negative value, e.g., -40)
+   * @param {number} threshold - RMS threshold in dB (negative, e.g. -35)
    * @param {number} minDuration - Minimum silence duration in seconds
    * @returns {Promise<Array>} Array of { start, end } silence periods
    */
-  async detectSilencePeriods(audioPath, threshold = -40, minDuration = 0.05) {
+  async detectSilencePeriods(audioPath, threshold = -35, minDuration = 0.05) {
     return new Promise((resolve, reject) => {
       // Use ffmpeg's silencedetect filter
       // ffmpeg -i audio.mp3 -af silencedetect=noise=-40dB:duration=0.05 -f null -
       const cmd = `ffmpeg -i "${audioPath}" -af silencedetect=noise=${threshold}dB:duration=${minDuration} -f null - 2>&1`;
       
-      exec(cmd, { maxBuffer: 10 * 1024 * 1024 }, (error, stdout, stderr) => {
+      exec(cmd, { maxBuffer: 10 * 1024 * 1024, timeout: 120000 }, (error, stdout, stderr) => {
         if (error && !stderr.includes('silence_start') && !stderr.includes('silence_end')) {
           console.warn('[AeneasService] FFmpeg silence detection warning:', error.message);
         }
@@ -1649,11 +1877,12 @@ class AeneasService {
   }
   
   /**
-   * ISSUE #2 FIX: Snap timestamp to nearest silence period
-   * 
+   * Kitaboo critical fix #3: Silence snapping — snap highlight end to start of next
+   * silence so highlights don't end on a hard cut; refines timestamps within window.
+   *
    * @param {number} startTime - Original start time
    * @param {number} endTime - Original end time
-   * @param {Array} silencePeriods - Array of { start, end } silence periods
+   * @param {Array} silencePeriods - Array of { start, end } from detectSilencePeriods
    * @param {number} window - Search window in seconds
    * @returns {Object} { startTime, endTime } refined timestamps
    */
@@ -1690,6 +1919,38 @@ class AeneasService {
       startTime: parseFloat(refinedStart.toFixed(3)),
       endTime: parseFloat(refinedEnd.toFixed(3))
     };
+  }
+
+  /**
+   * Kitaboo Phase 3: Refine global alignment results with silence snapping.
+   * Run silence detection on the full narration audio and snap each segment's
+   * start/end to nearest silence so highlights don't cut mid-breath.
+   *
+   * @param {string} audioPath - Path to full narration audio (e.g. narration.mp3)
+   * @param {Array<{id: string, startTime: number, endTime: number}>} results - Raw alignment results
+   * @param {number} windowSec - Search window in seconds for snapping (default 0.3)
+   * @returns {Promise<Array<{id: string, startTime: number, endTime: number}>>} Refined results
+   */
+  async refinePlainSegmentResults(audioPath, results, windowSec = 0.3) {
+    if (!results || results.length === 0) return results;
+    try {
+      const SILENCE_THRESHOLD_DB = -35;
+      const minSilenceDuration = 0.05;
+      const silencePeriods = await this.detectSilencePeriods(audioPath, SILENCE_THRESHOLD_DB, minSilenceDuration);
+      if (silencePeriods.length === 0) {
+        console.log('[AeneasService] No silence periods for refinement, returning raw results');
+        return results;
+      }
+      const refined = results.map((r) => {
+        const snapped = this.snapToNearestSilence(r.startTime, r.endTime, silencePeriods, windowSec);
+        return { id: r.id, startTime: snapped.startTime, endTime: snapped.endTime };
+      });
+      console.log(`[AeneasService] Refined ${refined.length} segments with silence snapping`);
+      return refined;
+    } catch (e) {
+      console.warn('[AeneasService] Silence refinement failed, using raw results:', e.message);
+      return results;
+    }
   }
 }
 

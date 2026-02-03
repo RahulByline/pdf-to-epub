@@ -156,36 +156,36 @@
 
 .draggable-canvas-container .image-drop-zone img,
 .draggable-canvas-container img {
+  width: 100% !important;
+  height: 100% !important;
   max-width: 100% !important;
-  height: auto !important;
   display: block !important;
   visibility: visible !important;
   opacity: 1 !important;
   position: relative !important;
   z-index: 10 !important;
-  object-fit: contain !important; /* Maintain aspect ratio, don't stretch */
-  width: auto !important; /* Don't force width to 100% */
+  object-fit: cover !important; /* Fill container while maintaining aspect ratio */
 }
 
-/* Images inside placeholders should not stretch */
+/* Images inside placeholders should fill the container */
 .draggable-canvas-container .image-drop-zone img,
 .draggable-canvas-container .image-placeholder img {
-  width: auto !important;
-  height: auto !important;
+  width: 100% !important;
+  height: 100% !important;
   max-width: 100% !important;
   max-height: 100% !important;
-  object-fit: contain !important;
+  object-fit: cover !important;
 }
 
-/* All images should maintain aspect ratio - prevent any stretching */
+/* All images should maintain aspect ratio - fill container */
 .draggable-canvas-container img[id^="page"] {
-  width: auto !important;
-  height: auto !important;
+  width: 100% !important;
+  height: 100% !important;
   max-width: 100% !important;
   max-height: 100% !important;
-  object-fit: contain !important;
-  flex-shrink: 1 !important;
-  align-self: center !important;
+  object-fit: cover !important;
+  flex-shrink: 0 !important;
+  align-self: stretch !important;
 }
 
 /* Prevent placeholder from forcing image dimensions */

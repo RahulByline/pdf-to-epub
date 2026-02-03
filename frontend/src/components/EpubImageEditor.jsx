@@ -4,6 +4,7 @@ import { HTML5Backend } from 'react-dnd-html5-backend';
 import api from '../services/api';
 import { conversionService } from '../services/conversionService';
 import { injectImageIntoXhtml, applyReflowableCss } from '../utils/xhtmlUtils';
+import { saveLocalImages, getLocalImages, deleteLocalImages } from '../utils/localImageStorage';
 import DraggableCanvas from './DraggableCanvas';
 import GrapesJSCanvas from './GrapesJSCanvas';
 import GrapesJSFooter from './GrapesJSFooter';
@@ -15,7 +16,7 @@ const DRAG_TYPE = 'EPUB_IMAGE';
 /**
  * Draggable Image Item Component
  */
-const DraggableImage = ({ image, pageNumber }) => {
+const DraggableImage = ({ image, pageNumber, onClick }) => {
   const [imgError, setImgError] = useState(false);
   const [imgSrc, setImgSrc] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -243,6 +244,7 @@ const DraggableImage = ({ image, pageNumber }) => {
       draggable={true} // Enable native HTML5 drag for GrapesJS
       onDragStart={handleNativeDragStart}
       onDragEnd={handleNativeDragEnd}
+      onClick={() => onClick && onClick(image)}
     >
       {loading ? (
         <div className="image-loading">
@@ -1393,9 +1395,8 @@ const EpubImageEditor = ({ jobId, pageNumber, onSave, onStateChange, onRequestPa
       
       console.log('Images with absolute URLs:', imagesWithAbsoluteUrls);
       
-      // Load local images from localStorage
-      const storageKey = `epub_local_images_${jobId}`;
-      const localImages = JSON.parse(localStorage.getItem(storageKey) || '[]');
+      // Load local images from IndexedDB (replaces localStorage to bypass 5MB quota)
+      const localImages = await getLocalImages(jobId);
       console.log('[EpubImageEditor] Loaded local images:', localImages.length, 'images');
       
       // Combine server and local images
@@ -1578,6 +1579,79 @@ const EpubImageEditor = ({ jobId, pageNumber, onSave, onStateChange, onRequestPa
         absoluteUrl
       });
       
+      // If GrapesJS is on, we should ALSO update the component in GrapesJS directly
+      // to avoid a full reload of the editor which happens if we force a re-render via xhtml prop
+      // and to ensure the change is visible immediately
+      if (useGrapesJS && grapesjsEditor) {
+        try {
+          console.log('[handleDrop] Updating GrapesJS component directly:', placeholderId);
+          // Set flag to prevent loop
+          window.__footerModifying = true;
+          
+          // Find the component by ID in GrapesJS
+          const wrapper = grapesjsEditor.getWrapper();
+          const findComponent = (comp) => {
+            if (!comp || !comp.get) return null;
+            const attrs = comp.get('attributes') || {};
+            if (attrs.id === placeholderId || comp.getId() === placeholderId) return comp;
+            const children = comp.get('components');
+            if (children && children.models) {
+              for (const child of children.models) {
+                const found = findComponent(child);
+                if (found) return found;
+              }
+            }
+            return null;
+          };
+          
+          const component = findComponent(wrapper);
+          if (component) {
+            console.log('[handleDrop] Found GrapesJS component:', component.get('tagName'));
+            
+            // If it's a placeholder div, we need to add the img child and update classes
+            if (component.get('tagName') === 'div') {
+              // Clear placeholder text content
+              component.get('components').reset();
+              
+              // Add img element
+              component.append({
+                tagName: 'img',
+                attributes: {
+                  src: absoluteUrl, // Use absolute URL for preview
+                  alt: image.fileName,
+                  style: 'width: 100%; height: 100%; display: block; object-fit: cover;'
+                }
+              });
+              
+              // Update classes
+              const currentClasses = component.getClasses();
+              component.addClass('has-image');
+              if (currentClasses.includes('image-placeholder')) component.removeClass('image-placeholder');
+              if (currentClasses.includes('image-drop-zone')) component.removeClass('image-drop-zone');
+            } else if (component.get('tagName') === 'img') {
+              // If it's already an image, just update src
+              component.setAttributes({ 
+                src: absoluteUrl, 
+                alt: image.fileName,
+                style: 'width: 100%; height: 100%; display: block; object-fit: cover;' 
+              });
+            }
+            
+            // Refresh GrapesJS canvas to show changes
+            grapesjsEditor.trigger('change:component');
+          } else {
+            console.warn('[handleDrop] Could not find GrapesJS component for:', placeholderId);
+          }
+          
+          setTimeout(() => {
+            window.__footerModifying = false;
+          }, 500);
+        } catch (err) {
+          console.warn('[handleDrop] Error updating GrapesJS component directly:', err);
+          window.__footerModifying = false;
+        }
+      }
+      
       // CRITICAL FIX: Use functional update to get the latest xhtml state
       // This ensures we're working with the most recent version, including all previous edits
       setXhtml((currentXhtml) => {
@@ -1609,29 +1683,40 @@ const EpubImageEditor = ({ jobId, pageNumber, onSave, onStateChange, onRequestPa
       ));
       
       // Verify the img tag exists (it's now inside the placeholder div)
-      const imgTagPattern = new RegExp(`<img[^>]*src=["'][^"']*${image.fileName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["'][^>]*>`, 'i');
+      // For local images, the src will be a base64 data URL which doesn't contain the filename
+      const isLocalImage = absoluteUrl.startsWith('data:');
+      const srcCheck = isLocalImage 
+        ? absoluteUrl.substring(0, 50).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') 
+        : image.fileName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      
+      const imgTagPattern = new RegExp(`<img[^>]*src=["'][^"']*${srcCheck}`, 'i');
       const imgTagMatch = previewXhtml.match(imgTagPattern);
       
       // Check if the placeholder div still has the drop-zone class (it shouldn't)
-      const placeholderDivPattern = new RegExp(`<div[^>]*id=["']${placeholderId}["'][^>]*class=["'][^"]*image-drop-zone[^"]*["']`, 'i');
+      const placeholderDivPattern = new RegExp(`<div[^>]*id=["']${placeholderId}["'][^>]*class=["'][^"]*(?:image-drop-zone|image-placeholder)[^"]*["']`, 'i');
       const placeholderStillExists = previewXhtml.match(placeholderDivPattern);
       
       // Check if the placeholder div now has the has-image class
       const hasImageClassPattern = new RegExp(`<div[^>]*id=["']${placeholderId}["'][^>]*class=["'][^"]*has-image[^"]*["']`, 'i');
       const hasImageClass = previewXhtml.match(hasImageClassPattern);
       
-      console.log('[handleDrop] Verification:', {
+      console.log('[handleDrop] Verification details:', {
+        placeholderId,
+        isLocalImage,
+        srcCheckSnippet: srcCheck.substring(0, 30),
         imgTagFound: !!imgTagMatch,
         placeholderStillExists: !!placeholderStillExists,
-        hasImageClass: !!hasImageClass,
-        hasAbsoluteUrl: previewXhtml.includes(absoluteUrl),
-        hasRelativePath: previewXhtml.includes(`images/${image.fileName}`)
+        hasImageClass: !!hasImageClass
       });
       
       // Success if image tag is found AND either placeholder class is gone OR has-image class is present
+      // For local images, we prioritize checking the has-image class
       if (imgTagMatch && (!placeholderStillExists || hasImageClass)) {
           console.log('[handleDrop] ✓ Image successfully injected - updating XHTML state');
           setModified(true);
+          
+          // Clear selection after successful drop
+          setSelectedPlaceholder(null);
           
           // Re-extract placeholders after modification (async, outside the setState callback)
           setTimeout(() => {
@@ -1736,6 +1821,38 @@ const EpubImageEditor = ({ jobId, pageNumber, onSave, onStateChange, onRequestPa
       setError('Failed to insert image: ' + err.message);
     }
   }, [jobId, extractPlaceholdersFromXhtml, canvasRef, useGrapesJS]);
+
+  const handleGalleryImageClick = useCallback((image) => {
+    if (!editMode) return;
+    
+    console.log('[EpubImageEditor] Gallery image clicked:', image.fileName);
+    
+    // 1. Check if a placeholder is explicitly selected
+    if (selectedPlaceholder) {
+      console.log('[EpubImageEditor] Injecting into selected placeholder:', selectedPlaceholder);
+      handleDrop(selectedPlaceholder, image);
+      return;
+    }
+
+    // 2. If GrapesJS is on, check if an image component is selected
+    if (useGrapesJS && grapesjsEditor) {
+      try {
+        const selected = grapesjsEditor.getSelected();
+        if (selected && selected.get('tagName') === 'img') {
+          const imgId = selected.get('attributes')?.id || selected.getId();
+          console.log('[EpubImageEditor] Replacing selected GrapesJS image:', imgId);
+          handleDrop(imgId, image);
+          return;
+        }
+      } catch (err) {
+        console.warn('[EpubImageEditor] Error checking GrapesJS selection:', err);
+      }
+    }
+    
+    console.log('[EpubImageEditor] No placeholder or image selected for click-to-replace');
+    // If nothing selected, maybe just show a hint?
+    // But we don't want to show an alert on every click if they just want to look at the image.
+  }, [selectedPlaceholder, handleDrop, useGrapesJS, grapesjsEditor, editMode]);
 
   // CRITICAL: Add drop handler for GrapesJS mode (bypasses react-dnd)
   // Use document-level handler in capture phase to intercept before react-dnd
@@ -3228,15 +3345,14 @@ const EpubImageEditor = ({ jobId, pageNumber, onSave, onStateChange, onRequestPa
 
         const resolvedImages = await Promise.all(localImages);
         
-        // Get existing local images from localStorage
-        const storageKey = `epub_local_images_${jobId}`;
-        const existingLocalImages = JSON.parse(localStorage.getItem(storageKey) || '[]');
+        // Get existing local images from IndexedDB
+        const existingLocalImages = await getLocalImages(jobId);
         
         // Add new images
         const updatedLocalImages = [...existingLocalImages, ...resolvedImages];
-        localStorage.setItem(storageKey, JSON.stringify(updatedLocalImages));
+        await saveLocalImages(jobId, updatedLocalImages);
         
-        console.log('[EpubImageEditor] Stored images locally:', resolvedImages.length);
+        console.log('[EpubImageEditor] Stored images in IndexedDB:', resolvedImages.length);
         
         // Refresh the images list
         await loadData();
@@ -3937,10 +4053,9 @@ const EpubImageEditor = ({ jobId, pageNumber, onSave, onStateChange, onRequestPa
               }}>
                 <span>💾 {images.filter(img => img.isLocal).length} local image(s)</span>
                 <button
-                  onClick={() => {
+                  onClick={async () => {
                     if (window.confirm('Clear all local images? This cannot be undone.')) {
-                      const storageKey = `epub_local_images_${jobId}`;
-                      localStorage.removeItem(storageKey);
+                      await deleteLocalImages(jobId);
                       loadData(); // Refresh gallery
                     }
                   }}
@@ -3993,6 +4108,7 @@ const EpubImageEditor = ({ jobId, pageNumber, onSave, onStateChange, onRequestPa
                       <DraggableImage
                         image={image}
                         pageNumber={pageNumber}
+                        onClick={handleGalleryImageClick}
                       />
                       {/* Local image indicator */}
                       {image.isLocal && (
@@ -4018,11 +4134,10 @@ const EpubImageEditor = ({ jobId, pageNumber, onSave, onStateChange, onRequestPa
                       {/* Remove local image button */}
                       {image.isLocal && (
                         <button
-                          onClick={() => {
-                            const storageKey = `epub_local_images_${jobId}`;
-                            const localImages = JSON.parse(localStorage.getItem(storageKey) || '[]');
+                          onClick={async () => {
+                            const localImages = await getLocalImages(jobId);
                             const updatedImages = localImages.filter(img => img.id !== image.id);
-                            localStorage.setItem(storageKey, JSON.stringify(updatedImages));
+                            await saveLocalImages(jobId, updatedImages);
                             loadData(); // Refresh gallery
                           }}
                           className="remove-local-btn"

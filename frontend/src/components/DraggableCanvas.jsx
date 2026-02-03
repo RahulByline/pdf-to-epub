@@ -241,35 +241,12 @@ const DraggableCanvas = ({ xhtml, onXhtmlChange, editMode = false, onEditModeCha
         // Find any images inside this placeholder
         const img = target.querySelector('img');
         if (img) {
-          // Preserve aspect ratio - prevent stretching
-          const currentWidth = img.style.width;
-          const currentHeight = img.style.height;
-          
-          // If dimensions are set to 100% or percentages, reset them
-          if (currentWidth && (currentWidth.includes('%') || currentWidth === '100%')) {
-            img.style.setProperty('width', 'auto', 'important');
-          }
-          if (currentHeight && (currentHeight.includes('%') || currentHeight === '100%')) {
-            img.style.setProperty('height', 'auto', 'important');
-          }
-          
-          // Ensure object-fit is set
-          img.style.setProperty('object-fit', 'contain', 'important');
+          // Fill the container
+          img.style.setProperty('width', '100%', 'important');
+          img.style.setProperty('height', '100%', 'important');
+          img.style.setProperty('object-fit', 'cover', 'important');
           img.style.setProperty('max-width', '100%', 'important');
           img.style.setProperty('max-height', '100%', 'important');
-          
-          // Also check and fix computed dimensions
-          const clickComputedStyle = window.getComputedStyle(img);
-          const parentRect = target.getBoundingClientRect();
-          const imgRect = img.getBoundingClientRect();
-          
-          // If image is stretched to parent dimensions, fix it
-          if (parentRect.width > 0 && Math.abs(imgRect.width - parentRect.width) < 10) {
-            img.style.setProperty('width', 'auto', 'important');
-          }
-          if (parentRect.height > 0 && Math.abs(imgRect.height - parentRect.height) < 10) {
-            img.style.setProperty('height', 'auto', 'important');
-          }
         }
       }
     };
@@ -338,12 +315,12 @@ const DraggableCanvas = ({ xhtml, onXhtmlChange, editMode = false, onEditModeCha
         }
         
         // Force image visibility with important flags for ALL images
-        // But maintain aspect ratio - don't stretch
+        // But maintain aspect ratio - fill container
         img.style.setProperty('max-width', '100%', 'important');
         img.style.setProperty('max-height', '100%', 'important');
-        img.style.setProperty('width', 'auto', 'important');
-        img.style.setProperty('height', 'auto', 'important');
-        img.style.setProperty('object-fit', 'contain', 'important');
+        img.style.setProperty('width', '100%', 'important');
+        img.style.setProperty('height', '100%', 'important');
+        img.style.setProperty('object-fit', 'cover', 'important');
         img.style.setProperty('display', 'block', 'important');
         img.style.setProperty('visibility', 'visible', 'important');
         img.style.setProperty('opacity', '1', 'important');
@@ -578,8 +555,10 @@ const DraggableCanvas = ({ xhtml, onXhtmlChange, editMode = false, onEditModeCha
           }
         }
         
-        // Ensure object-fit is set to prevent stretching
-        img.style.setProperty('object-fit', 'contain', 'important');
+        // Ensure object-fit is set to cover to fill container
+        img.style.setProperty('object-fit', 'cover', 'important');
+        img.style.setProperty('width', '100%', 'important');
+        img.style.setProperty('height', '100%', 'important');
         img.style.setProperty('max-width', '100%', 'important');
         img.style.setProperty('max-height', '100%', 'important');
         

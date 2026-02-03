@@ -477,6 +477,25 @@
   font-size: 13px;
 }
 
+.tts-speed-label,
+.playback-speed-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--studio-text-muted);
+}
+
+.tts-speed-select,
+.playback-speed-select {
+  padding: 6px 10px;
+  background: var(--studio-bg);
+  border: 1px solid var(--studio-border);
+  color: var(--studio-text);
+  border-radius: 6px;
+  font-size: 13px;
+}
+
 .btn-generate {
   padding: 8px 16px;
   background: #2563eb;
@@ -500,7 +519,7 @@
 .playback-controls {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
 }
 
 .playback-controls button {

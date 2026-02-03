@@ -1050,27 +1050,28 @@ ${pageTypeInstructions}
 
 **IMAGE HANDLING & ASSET FITTING (CRITICAL - MANDATORY CLASSES):**
 
-1) **FOR EVERY illustration, icon, logo, photo, graphic, or visual element in the PDF, you MUST create an empty div with ONE of these classes:
-   - class="image-drop-zone" (preferred for main images)
-   - class="image-placeholder" (alternative, also acceptable)
-
-2) **ID FORMAT:** id="chapter${chapterNumber}_page{pageNum}_img{N}"
-   - Use consistent naming: prefer chapter${chapterNumber}_page{pageNum}_img{N} for images
-   - Example: id="chapter1_page1_img1", id="chapter1_page2_img1", etc.
-
-3) **TITLE ATTRIBUTE:** ALWAYS include a detailed description of the image for the user.
-   - Example: title="A brown horse with its mouth wide open, showing its teeth, against a blue sky"
-
-4) **PRECISE POSITIONING & LAYERING (CRITICAL - MATCH PDF EXACTLY):**
-   - **Observe the EXACT position and layering** of each element.
-   - **OVERLAPPING ELEMENTS (MANDATORY):** If one image or box is on top of another, you MUST use z-index and absolute coordinates to recreate that overlap exactly. 
-   - **NO SIDE-BY-SIDE SPLITTING:** If an image appears to continue BEHIND a text box or banner, DO NOT create two separate image placeholders side-by-side. Instead, create ONE large image placeholder that covers the entire area (including the area behind the text/banner) and use z-index to place the text/banner on top.
-   - **BACKGROUND DECORATIONS:** Look for background textures, shadows, or decorative background images behind the main content. Create these using additional div layers with absolute positioning and appropriate z-index.
-   - Use inline styles with position, top, left, width, height to match the PDF layout precisely. Use % units for all dimensions and positions.
-   - Example: style="position: absolute; top: 10%; left: 5%; width: 40%; height: 30%; z-index: 5;"
-   - **For images cut to each other:** Position them with precise coordinates so they touch or overlap exactly as they do in the PDF.
-   - **Multiple images stacked:** Each gets its own positioned placeholder with appropriate z-index to maintain the visual stack. Background images should usually be z-index: 1, and overlays z-index: 2 or higher.
-   - **TEXT OVERLAYS:** Ensure text blocks that sit on top of images have a higher z-index (draggable-text-block defaults to 10) than the image placeholders.
+1) **BOX HEADERS (HIGHEST PRIORITY - MANDATORY):**
+   - **DETECTION:** Look closely at every text box (caption box). If the top edge of the box has a different color, texture, or pattern (like a brown fur strip on a yellow/tan box), this is a "Box Header".
+   - **MANDATORY ACTION:** For every box with a background-color (like the tan boxes on Page 11), you MUST check if it has a decorative header and create a separate DIV placeholder for it.
+   - **ID FORMAT:** id="chapter${chapterNumber}_page{pageNum}_captionHeader{N}" (CRITICAL: Use ONLY this ID format for box headers)
+   - **POSITIONING (CRITICAL):** 
+     * top: MUST be the EXACT SAME top as the text box.
+     * left: MUST be the EXACT SAME left as the box.
+     * width: MUST be the EXACT SAME width as the box.
+     * height: MUST be very small (e.g., 4%) to cover ONLY the top edge.
+     * z-index: MUST be higher than the box (e.g., z-index: 15).
+   - **STRUCTURAL PLACEMENT (MANDATORY):** The captionHeader div MUST be a sibling of the text box (placed immediately BEFORE it), NOT inside it.
+   - **NO OVERLAPS (CRITICAL):** Do NOT create multiple large background placeholders that cover each other. If a page has a "Brown fur background texture" banner and a main image, ensure they do NOT start at the same top position if they are meant to be separate. If one is a background for the whole page, use z-index: 1 and ensure other images have z-index: 2 or higher.
+   - **EXAMPLE (For Page 11 of the Horse Book):** 
+     * Page Banner (fur): top: 100%; height: 15%; z-index: 1;
+     * Main Race Image: top: 115%; height: 45%; z-index: 1; (Starts AFTER the banner)
+     * OR if overlapping: top: 100%; z-index: 2; for the Race Image.
+     <!-- MANDATORY BOX HEADER -->
+     <div class="image-drop-zone" id="chapter${chapterNumber}_page11_captionHeader1" title="Brown fur decorative strip" style="position: absolute; top: 152%; left: 48%; width: 47%; height: 4%; z-index: 15;"></div>
+     <!-- ACCOMPANYING TEXT BOX -->
+     <div class="draggable-text-block" id="chapter${chapterNumber}_page11_div1" style="position: absolute; top: 152%; left: 48%; width: 47%; height: 20%; z-index: 5; background-color: #f5e8d1;">...</div>
+   - **CRITICAL CHECK:** If you generate a text box with a background color (like tan #f5e8d1), and you don't create a captionHeader, you are failing the layout requirement. Always check!
+   - **NO TEXT:** Keep the header div empty. Do not put spans or sentences inside it.
 
 5) **PLACEHOLDER STYLING (CRITICAL - INVISIBLE PLACEHOLDERS):**
    - **NO borders** - placeholders should be invisible/transparent
@@ -1249,7 +1250,7 @@ ${pageTypeInstructions}
 - .image-drop-zone img, .image-placeholder img { 
     width: 100%; 
     height: 100%; 
-    object-fit: contain; 
+    object-fit: cover; 
   }
 
 **CRITICAL REMINDER:** When you create ANY div that represents an image (illustration, photo, icon, logo, graphic), you MUST add class="image-drop-zone" or class="image-placeholder" to it. Do not create image divs without these classes.
@@ -1853,7 +1854,7 @@ Example structure for CHAPTER ${chapterNumber} (showing HIERARCHICAL NESTED stru
         - .image-drop-zone img, .image-placeholder img { 
             width: 100%; 
             height: 100%; 
-            object-fit: contain; 
+    object-fit: fill; 
           }
 
 **CRITICAL REMINDER:** When you create ANY div that represents an image (illustration, photo, icon, logo, graphic), you MUST add class="image-drop-zone" or class="image-placeholder" to it. Do not create image divs without these classes.

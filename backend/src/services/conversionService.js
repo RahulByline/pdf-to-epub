@@ -1131,6 +1131,7 @@ ${xhtmlPages.map((p, i) => `    <li><a href="${p.xhtmlFileName}">Page ${p.pageNu
         aside: 0,       // Asides
         blockquote: 0,  // Blockquotes
         figcaption: 0,  // Figure captions
+        captionHeader: 0, // Decorative headers for boxes
         label: 0,       // Labels
         a: 0            // Links
       };
@@ -1147,10 +1148,16 @@ ${xhtmlPages.map((p, i) => `    <li><a href="${p.xhtmlFileName}">Page ${p.pageNu
         const existingId = element.getAttribute('id');
         if (existingId) {
           const id = existingId.trim();
-          const prefix = `page${pageNumber}_`;
           
-          if (id.startsWith(prefix)) {
-            const suffix = id.substring(prefix.length);
+          // Improved pattern matching for both page-based and chapter-based IDs
+          // Format 1: page{N}_...
+          // Format 2: chapter{N}_page{N}_...
+          const idMatch = id.match(/^(?:chapter\d+_)?page(\d+)_/i);
+          if (idMatch) {
+            const idPageNum = parseInt(idMatch[1], 10);
+            
+            // Extract the part after the page prefix
+            const suffix = id.substring(idMatch[0].length);
             
             // Match h1, h2, h3, etc. (format: h{N}) - all headers use same counter
             const hMatch = suffix.match(/^h(\d+)$/);
@@ -1196,13 +1203,20 @@ ${xhtmlPages.map((p, i) => `    <li><a href="${p.xhtmlFileName}">Page ${p.pageNu
             }
             
             // Match other elements (format: [type]{N})
+            // Updated to handle camelCase types like captionHeader
             const otherMatch = suffix.match(/^([a-zA-Z]+)(\d+)$/);
             if (otherMatch && !hMatch && !pMatch) {
               const type = otherMatch[1];
               const num = parseInt(otherMatch[2], 10);
-              const counterKey = type.toLowerCase();
-              if (!idCounter[counterKey] || idCounter[counterKey] < num) {
-                idCounter[counterKey] = num;
+              const counterKey = type; // Keep case for camelCase
+              const lowerKey = type.toLowerCase();
+              
+              // Handle both case-sensitive and case-insensitive matching
+              const targetKey = idCounter[counterKey] !== undefined ? counterKey : 
+                               (idCounter[lowerKey] !== undefined ? lowerKey : null);
+              
+              if (targetKey && (!idCounter[targetKey] || idCounter[targetKey] < num)) {
+                idCounter[targetKey] = num;
               }
             }
           }
@@ -1238,13 +1252,19 @@ ${xhtmlPages.map((p, i) => `    <li><a href="${p.xhtmlFileName}">Page ${p.pageNu
         return false;
       };
       
+      // Track current page context for multi-page chapters
+      let currentPageNum = pageNumber;
+      let currentChapterPrefix = ""; // e.g. "chapter1_"
+
       // Function to generate unique ID following consistent format
       const generateId = (tagName, parentId = null, isSentence = false, isWord = false) => {
-        const prefix = `page${pageNumber}_`;
+        // Use the current page context if available, otherwise fallback to initial pageNumber
+        const effectivePageNum = currentPageNum;
+        const prefix = `${currentChapterPrefix}page${effectivePageNum}_`;
         
         // Handle hierarchical IDs (sentences and words)
         if (isWord && parentId) {
-          // Word ID: page{N}_p{N}_s{N}_w{N}
+          // Word ID: [chapterN_]page{N}_p{N}_s{N}_w{N}
           const wordKey = parentId;
           if (!wordCounters[wordKey]) wordCounters[wordKey] = 0;
           wordCounters[wordKey]++;
@@ -1252,12 +1272,11 @@ ${xhtmlPages.map((p, i) => `    <li><a href="${p.xhtmlFileName}">Page ${p.pageNu
         }
         
         if (isSentence && parentId) {
-          // Sentence ID: page{N}_[type]{N}_s{N} (supports all element types: p, h, li, td, th, header, footer, div, etc.)
-          // Match pattern: [type][number] at the end (e.g., p1, h1, li1, td1, header1, etc.)
+          // Sentence ID: [chapterN_]page{N}_[type]{N}_s{N}
           const parentMatch = parentId.match(/([a-z]+)(\d+)$/);
           if (parentMatch) {
-            const parentType = parentMatch[1]; // e.g., 'p', 'h', 'li', 'td', 'header'
-            const parentNum = parentMatch[2];  // e.g., '1', '2', '3'
+            const parentType = parentMatch[1]; 
+            const parentNum = parentMatch[2];  
             const parentKey = `${parentType}${parentNum}`;
             if (!sentenceCounters[parentKey]) sentenceCounters[parentKey] = 0;
             sentenceCounters[parentKey]++;
@@ -1265,19 +1284,16 @@ ${xhtmlPages.map((p, i) => `    <li><a href="${p.xhtmlFileName}">Page ${p.pageNu
           }
         }
         
-        // Handle header tags (h1, h2, h3, etc.) - consistent format: page{N}_h{N} (sequential, not by level)
-        // All headers use the same counter regardless of level (h1, h2, h3 all increment same counter)
+        // Handle header tags (h1, h2, h3, etc.) - consistent format: [chapterN_]page{N}_h{N}
         if (tagName.startsWith('h') && tagName.length === 2) {
-          // Use a single 'h' counter for all header levels to maintain consistency
           if (!idCounter.h) idCounter.h = 0;
           idCounter.h++;
           return `${prefix}h${idCounter.h}`;
         }
         
-        // Handle other elements - consistent format: page{N}_[type][number]
+        // Handle other elements - consistent format: [chapterN_]page{N}_[type][number]
         const counterKey = tagName.toLowerCase();
         if (!idCounter[counterKey]) {
-          // Initialize counter for this tag type
           idCounter[counterKey] = 0;
         }
         idCounter[counterKey]++;
@@ -1290,6 +1306,41 @@ ${xhtmlPages.map((p, i) => `    <li><a href="${p.xhtmlFileName}">Page ${p.pageNu
         if (!element || element.nodeType !== 1) return; // Not an element node
         
         const tagName = element.tagName?.toLowerCase();
+        let existingId = (element.getAttribute('id') || '').trim();
+        
+        // UPDATE CONTEXT: Check if this element defines a new page or chapter context
+        if (existingId) {
+          const idMatch = existingId.match(/^(chapter(\d+)_)?page(\d+)_/i);
+          if (idMatch) {
+            const oldPageNum = currentPageNum;
+            if (idMatch[2]) currentChapterPrefix = `chapter${idMatch[2]}_`;
+            if (idMatch[3]) currentPageNum = parseInt(idMatch[3], 10);
+            
+            // RESET COUNTERS: If page changed, reset per-page counters for consistent IDs
+            if (currentPageNum !== oldPageNum) {
+              console.log(`[ConversionService] Context changed to Page ${currentPageNum}, resetting counters`);
+              // Reset main ID counters
+              Object.keys(idCounter).forEach(key => idCounter[key] = 0);
+            }
+          }
+        } else if (element.classList.contains('page')) {
+          // If no ID but has .page class, try to find a page number in child elements (common in Gemini output)
+          const pageNumEl = element.querySelector('[id*="page"]');
+          if (pageNumEl) {
+            const idMatch = pageNumEl.getAttribute('id').match(/page(\d+)_/i);
+            if (idMatch) {
+              const oldPageNum = currentPageNum;
+              currentPageNum = parseInt(idMatch[1], 10);
+              
+              // RESET COUNTERS: If page changed, reset per-page counters
+              if (currentPageNum !== oldPageNum) {
+                console.log(`[ConversionService] Page context changed to ${currentPageNum} via .page class, resetting counters`);
+                Object.keys(idCounter).forEach(key => idCounter[key] = 0);
+              }
+            }
+          }
+        }
+
         if (!tagName) {
           // Not a valid element, process children
           const children = Array.from(element.children || []);
@@ -1305,8 +1356,9 @@ ${xhtmlPages.map((p, i) => `    <li><a href="${p.xhtmlFileName}">Page ${p.pageNu
           );
         
         // Check if element already has an ID
-        let existingId = element.getAttribute('id');
-        if (existingId) existingId = existingId.trim();
+        if (!existingId) {
+          existingId = (element.getAttribute('id') || '').trim();
+        }
         
         // Determine if this element needs an ID
         const needsId = textElementTags.includes(tagName) && 
@@ -1388,7 +1440,7 @@ ${xhtmlPages.map((p, i) => `    <li><a href="${p.xhtmlFileName}">Page ${p.pageNu
               element.setAttribute('class', currentClass ? `${currentClass} sync-sentence` : 'sync-sentence');
             }
           }
-          console.log(`[ConversionService] Assigned ID "${newId}" to <${tagName}> element: "${directText.substring(0, 50)}..."`);
+          console.log(`[ConversionService] Assigned ID "${newId}" to <${tagName}> element: "${directText.substring(0, 50)}..." (Page ${currentPageNum})`);
           existingId = newId; // Update for children
         }
         
@@ -2029,6 +2081,22 @@ ${xhtmlPages.map((p, i) => `    <li><a href="${p.xhtmlFileName}">Page ${p.pageNu
     
     console.log(`[Job ${jobId}] Regenerating EPUB using XHTML files from: ${jobHtmlDir}`);
     
+    // NEW: Load chapter configuration to only include valid chapter-start pages
+    let userChapterConfig = null;
+    try {
+      userChapterConfig = await ChapterConfigService.loadChapterConfig(jobId);
+    } catch (err) {
+      console.log(`[Job ${jobId}] No chapter configuration found for regeneration`);
+    }
+
+    const validStartPages = new Set();
+    if (userChapterConfig && userChapterConfig.chapters && userChapterConfig.chapters.length > 0) {
+      userChapterConfig.chapters.forEach(ch => {
+        if (ch.startPage) validStartPages.add(Number(ch.startPage));
+      });
+      console.log(`[Job ${jobId}] Chapter mode detected. Valid start pages:`, Array.from(validStartPages));
+    }
+
     // Check if XHTML files exist
     let xhtmlFiles = [];
     try {
@@ -2044,9 +2112,16 @@ ${xhtmlPages.map((p, i) => `    <li><a href="${p.xhtmlFileName}">Page ${p.pageNu
           };
         })
         .filter(f => f.pageNumber > 0)
+        // If chapters are defined, ONLY include files that are start pages of chapters
+        .filter(f => {
+          if (validStartPages.size > 0) {
+            return validStartPages.has(f.pageNumber);
+          }
+          return true; // No chapters defined, include everything
+        })
         .sort((a, b) => a.pageNumber - b.pageNumber);
       
-      console.log(`[Job ${jobId}] Found ${xhtmlFiles.length} XHTML files in html directory`);
+      console.log(`[Job ${jobId}] Found ${xhtmlFiles.length} valid XHTML files in html directory`);
     } catch (err) {
       console.warn(`[Job ${jobId}] Could not read XHTML directory: ${err.message}`);
     }
@@ -4215,7 +4290,7 @@ ${xhtmlFiles.map(p => `    <li><a href="${p.xhtmlFileName}">Page ${p.pageNumber}
       left: 0;
       width: 100%;
       height: 100%;
-      object-fit: contain;
+      object-fit: cover;
       z-index: 1;
       pointer-events: none;
     }
@@ -4554,7 +4629,7 @@ ${xhtmlFiles.map(p => `    <li><a href="${p.xhtmlFileName}">Page ${p.pageNumber}
             const existingStyle = placeholder.getAttribute('style') || '';
             let newStyle = existingStyle;
             if (extractedImg.width && extractedImg.height) {
-              newStyle += `; max-width: ${extractedImg.width}px; max-height: ${extractedImg.height}px; object-fit: contain;`;
+              newStyle += `; max-width: ${extractedImg.width}px; max-height: ${extractedImg.height}px; object-fit: cover;`;
             }
             img.setAttribute('style', newStyle);
             
@@ -4728,7 +4803,7 @@ html, body {
   height: ${height};
   max-width: ${width};
   max-height: ${height};
-  object-fit: contain;
+  object-fit: cover;
   object-position: top left;
   display: block;
   margin: 0;
@@ -5958,11 +6033,10 @@ ${bodyContent}
       // CRITICAL: Read actual PNG image dimensions (same as pageImage.width/pageImage.height)
       // Then calculate point dimensions (same as pageImage.pageWidth/pageImage.pageHeight)
       try {
-        const { Image } = await import('canvas');
-        const pngBuffer = await fs.readFile(pngImagePath);
-        const pngImage = await Image.load(pngBuffer);
-        currentRenderedWidth = pngImage.width;
-        currentRenderedHeight = pngImage.height;
+        const sharp = (await import('sharp')).default;
+        const metadata = await sharp(pngImagePath).metadata();
+        currentRenderedWidth = metadata.width;
+        currentRenderedHeight = metadata.height;
         
         // Convert rendered pixels to points (EXACT SAME CALCULATION AS renderPagesAsImages)
         // Scale: 200 DPI / 72 DPI = 200/72 = 2.777...
@@ -6255,6 +6329,17 @@ body { margin: 0; padding: 0; }
     }
 
     console.log(`[Regenerate Chapter ${chapterNumber}] Saved regenerated chapter XHTML to ${outPath}`);
+
+    // CRITICAL: Rebuild the EPUB file to update content.opf manifest/spine
+    // This ensures that pages deleted during chapter merging are removed from the EPUB structure
+    try {
+      console.log(`[Regenerate Chapter ${chapterNumber}] Rebuilding EPUB for job ${jobId}...`);
+      await this.regenerateEpub(jobId);
+      console.log(`[Regenerate Chapter ${chapterNumber}] EPUB rebuilt successfully`);
+    } catch (epubErr) {
+      console.error(`[Regenerate Chapter ${chapterNumber}] Failed to rebuild EPUB:`, epubErr.message);
+      // Don't throw, we still have the XHTML files updated on disk
+    }
 
     return {
       xhtml: xhtmlResult.xhtml,

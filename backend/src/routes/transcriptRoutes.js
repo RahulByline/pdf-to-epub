@@ -12,7 +12,6 @@
 import express from 'express';
 import { TranscriptService } from '../services/transcriptService.js';
 import { TranscriptModel } from '../models/Transcript.js';
-import { EpubBuilderFromTranscript } from '../services/epubBuilderFromTranscript.js';
 import { AudioSyncService } from '../services/audioSyncService.js';
 import { successResponse, errorResponse, badRequestResponse } from '../utils/responseHandler.js';
 import { getEpubOutputDir } from '../config/fileStorage.js';
@@ -184,38 +183,6 @@ router.post('/job/:jobId/initialize', async (req, res) => {
       transcript
     });
   } catch (error) {
-    return errorResponse(res, error.message, 500);
-  }
-});
-
-/**
- * POST /api/transcripts/job/:jobId/build-epub
- * Build EPUB3 package from transcripts
- */
-router.post('/job/:jobId/build-epub', async (req, res) => {
-  try {
-    const jobId = parseInt(req.params.jobId);
-    const { title = 'Untitled', author = 'Unknown', language = 'en', audioFileName = null } = req.body;
-
-    console.log(`[TranscriptAPI] Building EPUB from transcripts for job ${jobId}`);
-
-    const outputDir = getEpubOutputDir();
-    const builder = new EpubBuilderFromTranscript(jobId, outputDir);
-
-    const epubPath = await builder.build({
-      title,
-      author,
-      language,
-      audioFileName
-    });
-
-    return successResponse(res, {
-      message: 'EPUB built successfully from transcripts',
-      epubPath: path.basename(epubPath),
-      fullPath: epubPath
-    });
-  } catch (error) {
-    console.error('[TranscriptAPI] EPUB build error:', error);
     return errorResponse(res, error.message, 500);
   }
 });

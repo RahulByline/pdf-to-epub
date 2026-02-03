@@ -6,7 +6,7 @@ import { AudioSyncService } from '../services/audioSyncService.js';
 import { AudioSyncModel } from '../models/AudioSync.js';
 import { ConversionJobModel } from '../models/ConversionJob.js';
 import { successResponse, errorResponse, notFoundResponse, badRequestResponse } from '../utils/responseHandler.js';
-import { getUploadDir } from '../config/fileStorage.js';
+import { getUploadDir, getTtsOutputDir } from '../config/fileStorage.js';
 import { aeneasService } from '../services/aeneasService.js';
 import { EpubService } from '../services/epubService.js';
 import { GeminiService } from '../services/geminiService.js';
@@ -29,6 +29,270 @@ const audioUpload = multer({
 });
 
 const router = express.Router();
+
+/**
+ * Resolve absolute path to the job's audio file (for reflowable Sync Studio).
+ * Same resolution order as auto-sync: existing sync record, TTS output, uploads/audio.
+ */
+async function resolveJobAudioPath(jobId) {
+  const job = await ConversionJobModel.findById(jobId);
+  if (!job) return null;
+  const existingSyncs = await AudioSyncModel.findByJobId(jobId);
+  if (existingSyncs.length > 0 && existingSyncs[0].audio_file_path) {
+    let p = existingSyncs[0].audio_file_path;
+    if (!path.isAbsolute(p)) {
+      p = p.replace(/^(audio[\\/])+/i, '');
+      p = path.join(getUploadDir(), 'audio', p);
+    }
+    try {
+      await fs.access(p);
+      return p;
+    } catch (_) {}
+  }
+  const ttsDir = getTtsOutputDir();
+  const audioDir = path.join(getUploadDir(), 'audio');
+  // Only job-specific paths — no fallback to "last 5 uploads" (which could be another job's audio)
+  const candidates = [
+    path.join(ttsDir, `combined_audio_${jobId}.mp3`),
+    path.join(audioDir, `combined_audio_${jobId}.mp3`),
+    path.join(getUploadDir(), 'tts_audio', `combined_audio_${jobId}.mp3`),
+    path.join(audioDir, `audio_${jobId}.mp3`)
+  ];
+  for (const p of candidates) {
+    try {
+      await fs.access(p);
+      return p;
+    } catch (_) {}
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Reflowable Sync Studio (match FXL Sync Studio API)
+// ---------------------------------------------------------------------------
+
+// GET /api/audio-sync/sync-studio/:jobId - Load Sync Studio data (sections, audioUrl, alignment)
+router.get('/sync-studio/:jobId', async (req, res) => {
+  try {
+    const jobId = parseInt(req.params.jobId, 10);
+    if (isNaN(jobId)) return badRequestResponse(res, 'Invalid job ID');
+    const job = await ConversionJobModel.findById(jobId);
+    if (!job) return notFoundResponse(res, 'Conversion job not found');
+    let sections;
+    try {
+      sections = await EpubService.getEpubSections(jobId);
+    } catch (e) {
+      return badRequestResponse(res, `Failed to get EPUB sections: ${e.message}`);
+    }
+    if (!sections || sections.length === 0) {
+      return successResponse(res, { jobId, sections: [], audioUrl: null, audioDuration: 0, alignment: [] });
+    }
+    const audioPath = await resolveJobAudioPath(jobId);
+    let audioUrl = null;
+    let audioDuration = 0;
+    if (audioPath) {
+      audioUrl = `/api/audio-sync/job/${jobId}/audio`;
+      try {
+        const { execSync } = await import('child_process');
+        const out = execSync(
+          `ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "${audioPath}"`,
+          { encoding: 'utf8', timeout: 5000 }
+        );
+        audioDuration = parseFloat(out.trim()) || 0;
+      } catch (_) {}
+    }
+    const syncs = await AudioSyncModel.findByJobId(jobId);
+    const alignment = syncs
+      .filter(s => s.notes && s.notes.includes('shouldRead: false') ? false : (Number(s.start_time) || 0) < (Number(s.end_time) || 0))
+      .map(s => ({
+        id: s.block_id,
+        startTime: Number(s.start_time) || 0,
+        endTime: Number(s.end_time) || 0
+      }))
+      .sort((a, b) => a.startTime - b.startTime);
+    return successResponse(res, { jobId, sections, audioUrl, audioDuration, alignment });
+  } catch (error) {
+    console.error('[SyncStudio] Load error:', error);
+    return errorResponse(res, error.message, 500);
+  }
+});
+
+// GET /api/audio-sync/job/:jobId/audio - Stream job audio (single file for Sync Studio)
+router.get('/job/:jobId/audio', async (req, res) => {
+  try {
+    const jobId = parseInt(req.params.jobId, 10);
+    if (isNaN(jobId)) return badRequestResponse(res, 'Invalid job ID');
+    const audioPath = await resolveJobAudioPath(jobId);
+    if (!audioPath) return notFoundResponse(res, 'No audio file found for this job. Upload or generate audio first.');
+    const ext = path.extname(audioPath).toLowerCase();
+    const mime = ext === '.mp3' ? 'audio/mpeg' : ext === '.wav' ? 'audio/wav' : 'audio/mpeg';
+    res.setHeader('Content-Type', mime);
+    return res.sendFile(path.resolve(audioPath));
+  } catch (error) {
+    if (error?.code === 'ENOENT') return notFoundResponse(res, 'Audio not found');
+    return errorResponse(res, error.message, 500);
+  }
+});
+
+// POST /api/audio-sync/sync-studio/:jobId/align - Run alignment, return segments (FXL-style)
+router.post('/sync-studio/:jobId/align', async (req, res) => {
+  try {
+    const jobId = parseInt(req.params.jobId, 10);
+    if (isNaN(jobId)) return badRequestResponse(res, 'Invalid job ID');
+    const { language = 'eng', granularity = 'sentence', propagateWords = true } = req.body || {};
+    // Reuse auto-sync handler: call the same logic and return segments
+    const job = await ConversionJobModel.findById(jobId);
+    if (!job) return notFoundResponse(res, 'Conversion job not found');
+    let sections;
+    try {
+      sections = await EpubService.getEpubSections(jobId);
+    } catch (e) {
+      return badRequestResponse(res, `Failed to get EPUB sections: ${e.message}`);
+    }
+    if (!sections || sections.length === 0) return badRequestResponse(res, 'No EPUB sections found');
+    const resolvedAudioPath = await resolveJobAudioPath(jobId);
+    if (!resolvedAudioPath) return badRequestResponse(res, 'No audio file found. Upload or generate audio first.');
+    const aeneasAvailable = await aeneasService.checkAeneasInstalled();
+    const combinedXhtml = sections.map(s => s.xhtml || s.content || '').join('\n');
+    const existingSyncs = await AudioSyncModel.findByJobId(jobId);
+    const excludedIds = existingSyncs
+      .filter(s => s.notes && s.notes.includes('shouldRead: false'))
+      .map(s => s.block_id)
+      .filter(Boolean);
+    let allSentences = [];
+    let allWords = [];
+    if (aeneasAvailable) {
+      try {
+        const aeneasResult = await aeneasService.autoSync(resolvedAudioPath, combinedXhtml, {
+          language,
+          granularity,
+          propagateWords,
+          jobId,
+          excludeIds: excludedIds
+        });
+        aeneasResult.sentences.forEach(s => {
+          const m = s.id.match(/^page(\d+)_/) || s.id.match(/^p(\d+)/);
+          s.pageNumber = m ? parseInt(m[1], 10) : 1;
+          allSentences.push(s);
+        });
+        aeneasResult.words.forEach(w => {
+          const m = w.id.match(/^page(\d+)_/) || w.id.match(/^p(\d+)/);
+          w.pageNumber = m ? parseInt(m[1], 10) : 1;
+          allWords.push(w);
+        });
+      } catch (err) {
+        console.warn('[SyncStudio align] Aeneas failed, using linear spread:', err.message);
+      }
+    }
+    if (allSentences.length === 0) {
+      let audioDuration = 300;
+      try {
+        const { execSync } = await import('child_process');
+        const out = execSync(
+          `ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "${resolvedAudioPath}"`,
+          { encoding: 'utf8' }
+        );
+        audioDuration = parseFloat(out.trim()) || 300;
+      } catch (_) {}
+      const pageCharCounts = sections.map(s => (s.xhtml || s.content || '').length);
+      const totalChars = pageCharCounts.reduce((s, c) => s + c, 0);
+      let currentTime = 0;
+      for (let i = 0; i < sections.length; i++) {
+        const pageXhtml = sections[i].xhtml || sections[i].content || '';
+        const ratio = totalChars > 0 ? pageCharCounts[i] / totalChars : 0;
+        const pageDuration = audioDuration * ratio;
+        const pageResult = aeneasService.linearSpreadSync(pageXhtml, currentTime, currentTime + pageDuration, { granularity, propagateWords, excludeIds: excludedIds });
+        pageResult.sentences.forEach(s => { s.pageNumber = i + 1; allSentences.push(s); });
+        pageResult.words.forEach(w => { w.pageNumber = i + 1; allWords.push(w); });
+        currentTime += pageDuration;
+      }
+    }
+    const allResults = [...allSentences, ...allWords];
+    const segments = allResults.map(r => ({
+      id: r.id,
+      startTime: Number(r.startTime) ?? 0,
+      endTime: Number(r.endTime) ?? 0
+    }));
+    // Persist to DB (same as auto-sync)
+    const normalizedPath = path.relative(getUploadDir(), resolvedAudioPath).replace(/\\/g, '/');
+    const audioFilePath = normalizedPath.startsWith('audio') ? normalizedPath : path.join('audio', path.basename(resolvedAudioPath)).replace(/\\/g, '/');
+    for (const item of allResults) {
+      const pageNumber = item.pageNumber || 1;
+      const syncData = {
+        pdfDocumentId: job.pdf_document_id,
+        conversionJobId: jobId,
+        blockId: item.id,
+        pageNumber,
+        startTime: item.startTime,
+        endTime: item.endTime,
+        audioFilePath,
+        notes: `Sync Studio align. Type: ${item.type || 'sentence'}.`,
+        customText: item.text || '',
+        isCustomSegment: true
+      };
+      const existing = (await AudioSyncModel.findByJobId(jobId)).find(s => s.block_id === item.id && s.page_number === pageNumber);
+      if (existing) await AudioSyncModel.update(existing.id, syncData);
+      else await AudioSyncModel.create(syncData);
+    }
+    return successResponse(res, { segments });
+  } catch (error) {
+    console.error('[SyncStudio] Align error:', error);
+    return errorResponse(res, error.message, 500);
+  }
+});
+
+// PUT /api/audio-sync/sync-studio/:jobId - Save alignment segments (FXL-style)
+router.put('/sync-studio/:jobId', async (req, res) => {
+  try {
+    const jobId = parseInt(req.params.jobId, 10);
+    if (isNaN(jobId)) return badRequestResponse(res, 'Invalid job ID');
+    const { segments } = req.body || {};
+    if (!Array.isArray(segments)) return badRequestResponse(res, 'Body must include segments array');
+    const job = await ConversionJobModel.findById(jobId);
+    if (!job) return notFoundResponse(res, 'Conversion job not found');
+    const existingSyncs = await AudioSyncModel.findByJobId(jobId);
+    const firstAudioPath = existingSyncs[0]?.audio_file_path || null;
+    const syncBlocks = segments.map(s => {
+      const pageMatch = String(s.id || '').match(/page(\d+)/);
+      const pageNumber = pageMatch ? parseInt(pageMatch[1], 10) : 1;
+      return {
+        id: s.id,
+        start: Number(s.startTime) || 0,
+        end: Number(s.endTime) || 0,
+        pageNumber,
+        shouldRead: true
+      };
+    });
+    for (const block of syncBlocks) {
+      const existing = existingSyncs.find(e => e.block_id === block.id && (e.page_number || 1) === block.pageNumber);
+      const syncData = {
+        pdfDocumentId: job.pdf_document_id,
+        conversionJobId: jobId,
+        blockId: block.id,
+        pageNumber: block.pageNumber,
+        startTime: block.start,
+        endTime: block.end,
+        audioFilePath: firstAudioPath,
+        notes: 'Sync Studio save',
+        customText: '',
+        isCustomSegment: true
+      };
+      if (existing) await AudioSyncModel.update(existing.id, syncData);
+      else await AudioSyncModel.create(syncData);
+    }
+    const activeIds = new Set(syncBlocks.map(b => b.id));
+    for (const sync of existingSyncs) {
+      if (sync.block_id && !activeIds.has(sync.block_id) && !(sync.notes && sync.notes.includes('shouldRead: false'))) {
+        await AudioSyncModel.delete(sync.id);
+      }
+    }
+    const normalized = segments.map(s => ({ id: s.id, startTime: Number(s.startTime) || 0, endTime: Number(s.endTime) || 0 }));
+    return successResponse(res, { segments: normalized });
+  } catch (error) {
+    console.error('[SyncStudio] Save error:', error);
+    return errorResponse(res, error.message, 500);
+  }
+});
 
 // GET /api/audio-sync/pdf/:pdfId - Get audio syncs by PDF
 router.get('/pdf/:pdfId', async (req, res) => {
@@ -160,10 +424,10 @@ router.get('/job/:jobId/extract-text', async (req, res) => {
   }
 });
 
-// POST /api/audio-sync/generate - Generate audio for text chunks
+// POST /api/audio-sync/generate - Generate audio for text chunks (granularity: word | sentence | paragraph, same as Kitaboo)
 router.post('/generate', async (req, res) => {
   try {
-    const { pdfId, jobId, voice = 'standard', textBlocks } = req.body;
+    const { pdfId, jobId, voice = 'standard', textBlocks, granularity = 'sentence', speakingRate } = req.body;
     
     if (!pdfId || !jobId) {
       return badRequestResponse(res, 'PDF ID and Job ID are required');
@@ -172,7 +436,7 @@ router.post('/generate', async (req, res) => {
     // Use provided text blocks if available, otherwise extract from EPUB/PDF
     let textChunks;
     if (textBlocks && Array.isArray(textBlocks) && textBlocks.length > 0) {
-      // Use the text blocks provided by the frontend (user-selected/edited blocks)
+      // Use the text blocks provided by the frontend (filtered by Export Level / granularity)
       textChunks = textBlocks.map((block, idx) => ({
         id: block.id || `block_${idx}`,
         pageNumber: block.pageNumber || 1,
@@ -180,7 +444,7 @@ router.post('/generate', async (req, res) => {
         sectionId: block.sectionId,
         sectionTitle: block.sectionTitle
       }));
-      console.log(`[Audio Generate] Using ${textChunks.length} provided text blocks`);
+      console.log(`[Audio Generate] Using ${textChunks.length} provided text blocks (granularity: ${granularity})`);
     } else {
       // Fallback: Extract text from EPUB if available, otherwise from PDF
       try {
@@ -195,7 +459,7 @@ router.post('/generate', async (req, res) => {
       return badRequestResponse(res, 'No text chunks available to generate audio from');
     }
     
-    const audioSegments = await AudioSyncService.generateCompleteAudio(textChunks, voice, pdfId, jobId);
+    const audioSegments = await AudioSyncService.generateCompleteAudio(textChunks, voice, pdfId, jobId, { speakingRate });
     
     return successResponse(res, audioSegments, 201);
   } catch (error) {

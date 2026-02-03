@@ -107,10 +107,20 @@
   opacity: 1 !important;
 }
 
-/* Make sure GrapesJS editor container is visible */
-.gjs-editor {
+/* Ensure images fit their containers in GrapesJS */
+.gjs-frame body .image-placeholder img,
+.gjs-frame body .image-drop-zone img,
+.gjs-frame body .has-image img,
+.gjs-frame body img {
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: cover !important;
   display: block !important;
-  visibility: visible !important;
-  opacity: 1 !important;
+}
+
+/* Make sure the xhtml-content-wrapper fills the frame */
+.gjs-frame body .xhtml-content-wrapper {
+  width: 100% !important;
+  min-height: 100% !important;
 }
 
