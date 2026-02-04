@@ -1,0 +1,25 @@
+{
+  "documentId": 5,
+  "chapters": [
+    {
+      "title": "Chapter 1",
+      "startPage": 1,
+      "endPage": 3,
+      "pageType": "cover"
+    },
+    {
+      "title": "Chapter 2",
+      "startPage": 4,
+      "endPage": 5,
+      "pageType": "toc"
+    },
+    {
+      "title": "Chapter 3",
+      "startPage": 6,
+      "endPage": 8,
+      "pageType": "regular"
+    }
+  ],
+  "createdAt": "2026-02-04T11:22:03.910Z",
+  "updatedAt": "2026-02-04T11:22:03.910Z"
+}

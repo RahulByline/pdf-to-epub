@@ -349,10 +349,7 @@ export class AudioSyncService {
     const fullText = textChunks.map(c => (c.text || '').trim()).filter(Boolean).join(' ');
     if (!fullText) return null;
 
-    const { AiConfigService } = await import('./aiConfigService.js');
-    const aiConfig = await AiConfigService.getActiveConfiguration();
-    if (!aiConfig || !aiConfig.apiKey) return null;
-
+    // gtts does not require an API key; run natural path whenever gtts is available (avoids staccato)
     let gtts;
     try {
       const gttsModule = await import('gtts');

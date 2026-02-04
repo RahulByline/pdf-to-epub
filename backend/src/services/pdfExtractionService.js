@@ -7,8 +7,8 @@ import puppeteer from 'puppeteer';
 import { exec } from 'child_process';
 import { promisify } from 'util';
 import { fileURLToPath } from 'url';
-import pdfPoppler from 'pdf-poppler';
 import fse from 'fs-extra';
+import { createCanvas } from 'canvas';
 
 const execAsync = promisify(exec);
 const __filename = fileURLToPath(import.meta.url);
@@ -1040,182 +1040,257 @@ export class PdfExtractionService {
   }
 
   /**
-   * Check if pdf-poppler is available
-   * @returns {Promise<boolean>} True if pdf-poppler is available
+   * Check if pdfjs-dist and canvas are available.
+   * @returns {Promise<boolean>} True if both packages are available
    */
-  static async checkPdfPopplerAvailable() {
+  static async checkPdfJsCanvasAvailable() {
     try {
-      // pdf-poppler should be available as an npm package
-      return typeof pdfPoppler !== 'undefined' && pdfPoppler !== null;
+      // Check if canvas is available
+      const canvasAvailable = typeof createCanvas !== 'undefined' && createCanvas !== null;
+      // Check if pdfjs-dist is available (already imported via getPdfjsLib)
+      return canvasAvailable;
     } catch (error) {
-      console.log(`[PDF Poppler] Error checking pdf-poppler: ${error.message}`);
+      console.warn('[PDF.js + Canvas] Packages not available:', error.message);
       return false;
     }
   }
 
   /**
-   * Find pdfimages.exe in pdf-poppler's node_modules
-   * @returns {Promise<string|null>} Full path to pdfimages.exe or null if not found
-   */
-  static async findPdfImagesExe() {
-    try {
-      // Try common locations first - pdf-poppler stores binaries in lib/win or lib/osx
-      const isWindows = process.platform === 'win32';
-      const platformDir = isWindows ? 'win' : 'osx';
-      const possiblePaths = [
-        path.join(__dirname, '../../node_modules/pdf-poppler/lib', platformDir, 'pdfimages.exe'),
-        path.join(__dirname, '../../node_modules/pdf-poppler/lib', platformDir, 'pdfimages'),
-        path.join(__dirname, '../../node_modules/pdf-poppler/bin/pdfimages.exe'),
-        path.join(__dirname, '../../node_modules/pdf-poppler/vendor/pdfimages.exe'),
-        path.join(process.cwd(), 'node_modules/pdf-poppler/lib', platformDir, 'pdfimages.exe'),
-        path.join(process.cwd(), 'node_modules/pdf-poppler/lib', platformDir, 'pdfimages'),
-        path.join(process.cwd(), 'node_modules/pdf-poppler/bin/pdfimages.exe'),
-        path.join(process.cwd(), 'node_modules/pdf-poppler/vendor/pdfimages.exe')
-      ];
-
-      // Try the possible paths first (faster)
-      for (const possiblePath of possiblePaths) {
-        try {
-          if (await fse.pathExists(possiblePath)) {
-            console.log(`[PDF Poppler] Found pdfimages.exe at: ${possiblePath}`);
-            return possiblePath;
-          }
-        } catch (e) {
-          // Continue to next path
-        }
-      }
-
-      // If not found in common locations, search recursively
-      const pdfPopplerDirs = [
-        path.join(__dirname, '../../node_modules/pdf-poppler'),
-        path.join(process.cwd(), 'node_modules/pdf-poppler')
-      ];
-
-      // Recursive search function
-      const searchForPdfImages = async (dir, depth = 0) => {
-        if (depth > 10) return null; // Limit recursion depth
-        
-        try {
-          const entries = await fse.readdir(dir, { withFileTypes: true });
-          for (const entry of entries) {
-            const fullPath = path.join(dir, entry.name);
-            if (entry.isFile() && entry.name === 'pdfimages.exe') {
-              return fullPath;
-            } else if (entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== 'node_modules') {
-              const found = await searchForPdfImages(fullPath, depth + 1);
-              if (found) return found;
-            }
-          }
-        } catch (e) {
-          // Skip directories we can't read
-        }
-        return null;
-      };
-
-      for (const pdfPopplerDir of pdfPopplerDirs) {
-        try {
-          if (await fse.pathExists(pdfPopplerDir)) {
-            const found = await searchForPdfImages(pdfPopplerDir);
-            if (found) {
-              console.log(`[PDF Poppler] Found pdfimages.exe at: ${found}`);
-              return found;
-            }
-          }
-        } catch (dirError) {
-          // Try next location
-        }
-      }
-
-      console.warn(`[PDF Poppler] Could not find pdfimages.exe in pdf-poppler package`);
-      return null;
-    } catch (error) {
-      console.error(`[PDF Poppler] Error finding pdfimages.exe:`, error.message);
-      return null;
-    }
-  }
-
-  /**
-   * Extract images using pdf-poppler npm package
-   * Note: pdf-poppler converts PDF pages to images, but we need embedded images.
-   * We'll use it to extract embedded images if possible, otherwise fall back to other methods.
+   * Extract embedded images from PDF using pdfjs-dist.
    * @param {string} pdfFilePath - Path to the PDF file
    * @param {string} outputDir - Directory to save extracted images
    * @param {number} pageNumber - Page number (1-based) or null for all pages
    * @returns {Promise<Array>} Array of extracted image file paths with metadata
    */
-  static async extractImagesUsingPdfPoppler(pdfFilePath, outputDir, pageNumber = null) {
+  static async extractImagesUsingPdfJs(pdfFilePath, outputDir, pageNumber = null) {
     try {
-      const isAvailable = await this.checkPdfPopplerAvailable();
+      const isAvailable = await this.checkPdfJsCanvasAvailable();
       if (!isAvailable) {
-        console.log('[PDF Poppler] pdf-poppler package not available.');
+        console.warn('[PDF.js + Canvas] Packages not available.');
         return [];
       }
 
-      console.log(`[PDF Poppler] Attempting to extract embedded images from PDF...`);
-      
-      // Note: pdf-poppler's convert() converts pages to images, not embedded images
-      // For embedded images, we need to use pdfimages command-line tool
-      // But let's try using pdf-poppler's info() first to get PDF structure
-      try {
-        const pdfInfo = await pdfPoppler.info(pdfFilePath);
-        console.log(`[PDF Poppler] PDF info:`, pdfInfo);
-      } catch (infoError) {
-        console.warn(`[PDF Poppler] Could not get PDF info:`, infoError.message);
-      }
+      console.log('[PDF.js + Canvas] Attempting to extract embedded images from PDF...');
 
-      // Find pdfimages.exe in pdf-poppler's node_modules
-      // pdf-poppler includes Poppler binaries including pdfimages.exe
-      const pdfImagesExePath = await this.findPdfImagesExe();
-      if (!pdfImagesExePath) {
-        console.warn(`[PDF Poppler] Could not find pdfimages.exe in pdf-poppler package`);
+      // Ensure output directory exists
+      await fse.ensureDir(outputDir);
+
+      const pdfjsLib = await getPdfjsLib();
+      const dataBuffer = await fs.readFile(pdfFilePath);
+      const uint8Array = new Uint8Array(dataBuffer);
+      
+      const loadingTask = pdfjsLib.getDocument({ 
+        data: uint8Array,
+        verbosity: 0,
+        standardFontDataUrl: undefined
+      });
+      
+      const pdfDoc = await loadingTask.promise;
+      const totalPages = pdfDoc.numPages;
+      
+      if (!totalPages || totalPages === 0) {
+        console.warn('[PDF.js + Canvas] PDF has no pages');
         return [];
       }
 
-      const tempPrefix = path.join(outputDir, `img_${Date.now()}_`);
-      
-      // Build pdfimages command - extract embedded images
-      // -all: extract all images from all pages
-      // -png: output as PNG
-      let command = `"${pdfImagesExePath}" -all -png "${pdfFilePath}" "${tempPrefix}"`;
-      
-      // If specific page requested, use -f and -l flags
-      if (pageNumber !== null) {
-        command = `"${pdfImagesExePath}" -f ${pageNumber} -l ${pageNumber} -png "${pdfFilePath}" "${tempPrefix}"`;
-      }
+      const pagesToProcess = pageNumber !== null 
+        ? [pageNumber] 
+        : Array.from({ length: totalPages }, (_, i) => i + 1);
 
-      console.log(`[PDF Poppler] Running pdfimages command: ${command}`);
-      
-      try {
-        const { stdout, stderr } = await execAsync(command, { 
-          maxBuffer: 10 * 1024 * 1024,
-          timeout: 60000 // 60 second timeout
-        });
-        
-        if (stderr && !stderr.includes('Writing') && !stderr.includes('pdfimages')) {
-          console.warn(`[PDF Poppler] pdfimages stderr: ${stderr}`);
+      const extractedImages = [];
+
+      for (const pageNum of pagesToProcess) {
+        if (pageNum < 1 || pageNum > totalPages) continue;
+
+        try {
+          const page = await pdfDoc.getPage(pageNum - 1); // pdfjs uses 0-based index
+          const operatorList = await page.getOperatorList();
+
+          // Extract images from the operator list
+          // OPS constants are in the pdfjsLib namespace
+          const OPS = pdfjsLib.OPS || {};
+          
+          for (let i = 0; i < operatorList.fnArray.length; i++) {
+            const op = operatorList.fnArray[i];
+            const args = operatorList.argsArray[i];
+
+            // Look for image operators (Do - draw object)
+            // OPS.paintImageXObject = 85, OPS.paintJpegXObject = 86
+            const PAINT_IMAGE_XOBJECT = OPS.paintImageXObject || 85;
+            const PAINT_JPEG_XOBJECT = OPS.paintJpegXObject || 86;
+            
+            if (op === PAINT_IMAGE_XOBJECT || op === PAINT_JPEG_XOBJECT) {
+              try {
+                const imageName = args[0];
+                const imageObj = await page.objs.get(imageName);
+                
+                if (imageObj) {
+                  let width = imageObj.width || 0;
+                  let height = imageObj.height || 0;
+                  
+                  // Skip if no dimensions
+                  if (width === 0 || height === 0) {
+                    continue;
+                  }
+                  
+                  // Render image to canvas to get valid PNG data
+                  // This ensures we get properly decoded image data
+                  try {
+                    const canvas = createCanvas(width, height);
+                    const ctx = canvas.getContext('2d');
+                    
+                    // Create ImageData from the image object
+                    // PDF.js provides the image as a decoded pixel array
+                    let imageData = null;
+                    
+                    // Try to get raw pixel data
+                    if (imageObj.data) {
+                      // Check if it's already ImageData or raw pixels
+                      if (imageObj.data instanceof ImageData) {
+                        ctx.putImageData(imageObj.data, 0, 0);
+                      } else if (imageObj.data instanceof Uint8Array || imageObj.data instanceof Uint8ClampedArray) {
+                        // Create ImageData from raw pixel array
+                        // PDF.js images are typically RGBA (4 bytes per pixel)
+                        const pixelData = imageObj.data;
+                        const expectedLength = width * height * 4;
+                        
+                        if (pixelData.length === expectedLength) {
+                          // It's RGBA data
+                          const imgData = ctx.createImageData(width, height);
+                          imgData.data.set(pixelData);
+                          ctx.putImageData(imgData, 0, 0);
+                        } else if (pixelData.length === width * height * 3) {
+                          // It's RGB data, convert to RGBA
+                          const imgData = ctx.createImageData(width, height);
+                          for (let i = 0; i < pixelData.length; i += 3) {
+                            const idx = (i / 3) * 4;
+                            imgData.data[idx] = pixelData[i];         // R
+                            imgData.data[idx + 1] = pixelData[i + 1]; // G
+                            imgData.data[idx + 2] = pixelData[i + 2]; // B
+                            imgData.data[idx + 3] = 255;               // A
+                          }
+                          ctx.putImageData(imgData, 0, 0);
+                        } else {
+                          // Try to use it as-is and let canvas handle it
+                          // This might work for some formats
+                          console.warn(`[PDF.js + Canvas] Unexpected pixel data length: ${pixelData.length}, expected ${expectedLength} or ${width * height * 3}`);
+                          continue;
+                        }
+                      } else {
+                        // Try to draw the image object directly using canvas drawImage
+                        // First, try to convert to a format canvas can use
+                        const imageBuffer = Buffer.from(imageObj.data);
+                        
+                        // Check if it's a valid image format
+                        const isJpeg = imageBuffer.length >= 2 && imageBuffer[0] === 0xFF && imageBuffer[1] === 0xD8;
+                        const isPng = imageBuffer.length >= 4 && 
+                                     imageBuffer[0] === 0x89 && 
+                                     imageBuffer[1] === 0x50 && 
+                                     imageBuffer[2] === 0x4E && 
+                                     imageBuffer[3] === 0x47;
+                        
+                        if (isJpeg || isPng) {
+                          // It's a valid image, use sharp to convert to PNG
+                          const processed = await sharp(imageBuffer)
+                            .png()
+                            .toBuffer();
+                          
+                          // Load into canvas via a temporary file or use sharp's output
+                          // For now, save directly
+                          const timestamp = Date.now();
+                          const counter = extractedImages.length;
+                          const ext = isJpeg ? 'jpg' : 'png';
+                          const imageFileName = `img_${timestamp}_page${pageNum}_${counter}.${ext}`;
+                          const imagePath = path.join(outputDir, imageFileName);
+                          
+                          await fs.writeFile(imagePath, isJpeg ? imageBuffer : processed);
+                          
+                          const stats = await fs.stat(imagePath);
+                          if (stats.size > 0) {
+                            extractedImages.push(imagePath);
+                            console.log(`[PDF.js + Canvas] Extracted image from page ${pageNum}: ${imageFileName} (${width}x${height}, ${stats.size} bytes)`);
+                          }
+                          continue;
+                        } else {
+                          // Not a standard format, skip
+                          console.warn(`[PDF.js + Canvas] Image data is not in a recognized format, skipping`);
+                          continue;
+                        }
+                      }
+                    } else {
+                      // No image data available
+                      continue;
+                    }
+                    
+                    // Convert canvas to PNG buffer
+                    const pngBuffer = canvas.toBuffer('image/png');
+                    
+                    if (pngBuffer.length === 0) {
+                      console.warn(`[PDF.js + Canvas] Canvas conversion produced empty buffer, skipping`);
+                      continue;
+                    }
+                    
+                    // Generate unique filename
+                    const timestamp = Date.now();
+                    const counter = extractedImages.length;
+                    const imageFileName = `img_${timestamp}_page${pageNum}_${counter}.png`;
+                    const imagePath = path.join(outputDir, imageFileName);
+                    
+                    // Save PNG
+                    await fs.writeFile(imagePath, pngBuffer);
+                    
+                    // Verify the saved file is valid
+                    const stats = await fs.stat(imagePath);
+                    if (stats.size === 0) {
+                      console.warn(`[PDF.js + Canvas] Saved image is empty, deleting: ${imageFileName}`);
+                      await fs.unlink(imagePath).catch(() => {});
+                      continue;
+                    }
+                    
+                    // Validate with sharp
+                    try {
+                      const metadata = await sharp(pngBuffer).metadata();
+                      if (!metadata.width || !metadata.height) {
+                        console.warn(`[PDF.js + Canvas] Invalid image dimensions, deleting: ${imageFileName}`);
+                        await fs.unlink(imagePath).catch(() => {});
+                        continue;
+                      }
+                      
+                      extractedImages.push(imagePath);
+                      console.log(`[PDF.js + Canvas] Extracted image from page ${pageNum}: ${imageFileName} (${metadata.width}x${metadata.height}, ${stats.size} bytes)`);
+                    } catch (sharpError) {
+                      console.warn(`[PDF.js + Canvas] Sharp validation failed for ${imageFileName}:`, sharpError.message);
+                      // Still keep the file if it was created
+                      if (stats.size > 100) { // If it's not too small, assume it might be valid
+                        extractedImages.push(imagePath);
+                        console.log(`[PDF.js + Canvas] Kept image despite Sharp warning: ${imageFileName}`);
+                      } else {
+                        await fs.unlink(imagePath).catch(() => {});
+                      }
+                    }
+                    
+                  } catch (canvasError) {
+                    console.warn(`[PDF.js + Canvas] Canvas rendering failed for ${imageName}:`, canvasError.message);
+                    // Continue with next image
+                  }
+                }
+              } catch (imgError) {
+                console.warn(`[PDF.js + Canvas] Error extracting image from page ${pageNum}:`, imgError.message);
+                // Continue with next image
+              }
+            }
+          }
+        } catch (pageError) {
+          console.warn(`[PDF.js + Canvas] Error processing page ${pageNum}:`, pageError.message);
+          // Continue with next page
         }
-
-        // Find all extracted image files
-        const files = await fse.readdir(outputDir);
-        const imageFiles = files
-          .filter(f => {
-            const basename = path.basename(tempPrefix);
-            return f.startsWith(basename) && (f.endsWith('.png') || f.endsWith('.jpg') || f.endsWith('.jpeg'));
-          })
-          .sort()
-          .map(f => path.join(outputDir, f));
-
-        console.log(`[PDF Poppler] Extracted ${imageFiles.length} embedded image(s) using pdfimages`);
-        return imageFiles;
-      } catch (cmdError) {
-        console.warn(`[PDF Poppler] pdfimages command failed:`, cmdError.message);
-        // Fall back to trying pdf-poppler's convert (though this converts pages, not extracts embedded images)
-        console.log(`[PDF Poppler] Note: pdf-poppler.convert() converts pages to images, not embedded images`);
-        return [];
       }
+
+      console.log(`[PDF.js + Canvas] Extracted ${extractedImages.length} embedded image(s) from PDF`);
+      return extractedImages;
     } catch (error) {
-      console.error(`[PDF Poppler] Error extracting images:`, error.message);
-      console.error(`[PDF Poppler] Error stack:`, error.stack);
+      console.error('[PDF.js + Canvas] Error extracting images:', error.message);
+      console.error('[PDF.js + Canvas] Error stack:', error.stack);
       return [];
     }
   }
@@ -1241,17 +1316,229 @@ export class PdfExtractionService {
         await fs.mkdir(outputDir, { recursive: true }).catch(() => {});
       }
       
-      // Method 1: Try pdf-poppler npm package first - most reliable
+      // Method 1: Try poppler-utils pdfimages first (most reliable for image extraction)
       if (usePdfImages) {
-        console.log(`[PDF Image Extraction] Checking if pdf-poppler is available...`);
+        console.log(`[PDF Image Extraction] Checking if poppler-utils (pdfimages) is available...`);
         try {
-          const pdfPopplerAvailable = await this.checkPdfPopplerAvailable();
-          console.log(`[PDF Image Extraction] pdf-poppler available: ${pdfPopplerAvailable}`);
-          if (pdfPopplerAvailable) {
-            console.log(`[PDF Image Extraction] Using pdf-poppler for extraction...`);
-            const extractedImageFiles = await this.extractImagesUsingPdfPoppler(pdfFilePath, outputDir);
+          // Find pdfimages executable - check multiple locations on Windows
+          let pdfImagesExe = 'pdfimages';
+          if (process.platform === 'win32') {
+            // Common Windows installation paths for Poppler
+            const possiblePaths = [
+              'pdfimages.exe', // In PATH
+              'C:\\Program Files\\poppler\\bin\\pdfimages.exe',
+              'C:\\Program Files (x86)\\poppler\\bin\\pdfimages.exe',
+              'C:\\poppler\\bin\\pdfimages.exe',
+              path.join(process.cwd(), 'poppler', 'bin', 'pdfimages.exe'),
+              path.join(process.cwd(), 'tools', 'poppler', 'bin', 'pdfimages.exe')
+            ];
             
-            if (extractedImageFiles.length > 0) {
+            // Try to find pdfimages.exe
+            let foundPath = null;
+            for (const possiblePath of possiblePaths) {
+              try {
+                const { exec } = await import('child_process');
+                const { promisify } = await import('util');
+                const execAsync = promisify(exec);
+                await execAsync(`"${possiblePath}" -v`, { timeout: 3000 });
+                foundPath = possiblePath;
+                break;
+              } catch (e) {
+                // Try next path
+                continue;
+              }
+            }
+            
+            if (foundPath) {
+              pdfImagesExe = foundPath;
+            } else {
+              pdfImagesExe = 'pdfimages.exe'; // Fallback to PATH
+            }
+          }
+          
+          const { exec } = await import('child_process');
+          const { promisify } = await import('util');
+          const execAsync = promisify(exec);
+          
+          // Check if pdfimages is available
+          try {
+            const checkCmd = process.platform === 'win32' && !pdfImagesExe.includes(' ') 
+              ? `"${pdfImagesExe}" -v` 
+              : `${pdfImagesExe} -v`;
+            await execAsync(checkCmd, { timeout: 5000 });
+            console.log(`[PDF Image Extraction] poppler-utils (pdfimages) is available at: ${pdfImagesExe}, using it for extraction...`);
+            
+            // Use pdfimages to extract images
+            const tempPrefix = path.join(outputDir, 'img_temp');
+            // Use -png flag to extract as PNG, -all to extract all images
+            const pdfImagesCmd = process.platform === 'win32' && !pdfImagesExe.includes(' ')
+              ? `"${pdfImagesExe}" -png "${pdfFilePath}" "${tempPrefix}"`
+              : `${pdfImagesExe} -png "${pdfFilePath}" "${tempPrefix}"`;
+            
+            console.log(`[PDF Image Extraction] Running: ${pdfImagesCmd}`);
+            try {
+              await execAsync(pdfImagesCmd, { 
+                timeout: 120000, // 2 minutes timeout
+                maxBuffer: 50 * 1024 * 1024 // 50MB buffer
+              });
+              
+              // Find all extracted image files
+              // pdfimages outputs files like: prefix-000.png, prefix-001.png, etc.
+              const files = await fs.readdir(outputDir);
+              const baseName = path.basename(tempPrefix);
+              const extractedImageFiles = files
+                .filter(f => {
+                  // Match pattern: basename-000.png, basename-001.png, etc.
+                  const pattern = new RegExp(`^${baseName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-\\d+\\.(png|jpg|jpeg)$`, 'i');
+                  return pattern.test(f);
+                })
+                .map(f => path.join(outputDir, f))
+                .sort((a, b) => {
+                  // Sort by the number in the filename (prefix-000.png, prefix-001.png, etc.)
+                  const numA = parseInt(path.basename(a).match(/-(\d+)\./)?.[1] || '0');
+                  const numB = parseInt(path.basename(b).match(/-(\d+)\./)?.[1] || '0');
+                  return numA - numB;
+                }); // Sort to maintain order
+              
+              // Rename files to our naming convention
+              const renamedFiles = [];
+              for (let i = 0; i < extractedImageFiles.length; i++) {
+                const oldPath = extractedImageFiles[i];
+                const ext = path.extname(oldPath);
+                const newFileName = `img_${Date.now()}_extracted_${i}${ext}`;
+                const newPath = path.join(outputDir, newFileName);
+                await fs.rename(oldPath, newPath);
+                renamedFiles.push(newPath);
+              }
+              
+              if (renamedFiles.length > 0) {
+                // Validate all images with Sharp
+                const validImages = [];
+                for (const imgPath of renamedFiles) {
+                  try {
+                    const metadata = await sharp(imgPath).metadata();
+                    if (metadata.width && metadata.height && metadata.width > 0 && metadata.height > 0) {
+                      validImages.push(imgPath);
+                    } else {
+                      console.warn(`[PDF Image Extraction] Invalid image dimensions, deleting: ${imgPath}`);
+                      await fs.unlink(imgPath).catch(() => {});
+                    }
+                  } catch (sharpError) {
+                    console.warn(`[PDF Image Extraction] Sharp validation failed, deleting: ${imgPath}`, sharpError.message);
+                    await fs.unlink(imgPath).catch(() => {});
+                  }
+                }
+                
+                if (validImages.length > 0) {
+                  // Get PDF page count for organizing images
+                  const pdfBytes = await fs.readFile(pdfFilePath);
+                  const pdfDoc = await PDFDocument.load(pdfBytes);
+                  const pages = pdfDoc.getPages();
+                  const totalPages = pages.length;
+                  
+                  // Organize images by page (pdfimages doesn't provide page info directly)
+                  const pagesData = [];
+                  const imagesPerPage = Math.ceil(validImages.length / totalPages);
+                  
+                  for (let pageIndex = 0; pageIndex < totalPages; pageIndex++) {
+                    const pageNumber = pageIndex + 1;
+                    const pageImages = [];
+                    
+                    const startIdx = pageIndex * imagesPerPage;
+                    const endIdx = Math.min(startIdx + imagesPerPage, validImages.length);
+                    
+                    for (let i = startIdx; i < endIdx; i++) {
+                      const imagePath = validImages[i];
+                      try {
+                        const stats = await fs.stat(imagePath);
+                        const metadata = await sharp(imagePath).metadata();
+                        
+                        pageImages.push({
+                          pageNumber,
+                          index: i - startIdx + 1,
+                          ref: `pdfimages_${i}`,
+                          width: metadata.width || 0,
+                          height: metadata.height || 0,
+                          format: metadata.format || 'png',
+                          mimeType: `image/${metadata.format || 'png'}`,
+                          path: imagePath,
+                          fileName: path.basename(imagePath),
+                          buffer: null,
+                          size: stats.size
+                        });
+                      } catch (imgError) {
+                        console.warn(`[Page ${pageNumber}] Could not process extracted image:`, imgError.message);
+                      }
+                    }
+                    
+                    pagesData.push({
+                      pageNumber,
+                      pageIndex,
+                      pageSize: { width: 0, height: 0 },
+                      images: pageImages,
+                      imageCount: pageImages.length
+                    });
+                    
+                    if (pageImages.length > 0) {
+                      console.log(`[Page ${pageNumber}] Found ${pageImages.length} image(s) via poppler-utils`);
+                    }
+                  }
+                  
+                  const totalImages = pagesData.reduce((sum, page) => sum + page.imageCount, 0);
+                  console.log(`[PDF Image Extraction] Complete: ${totalImages} valid image(s) extracted from ${totalPages} page(s) using poppler-utils`);
+                  
+                  return {
+                    totalPages,
+                    totalImages,
+                    pages: pagesData,
+                    method: 'poppler-utils',
+                    summary: pagesData.map(p => ({
+                      pageNumber: p.pageNumber,
+                      imageCount: p.imageCount
+                    }))
+                  };
+                }
+              }
+            } catch (pdfImagesError) {
+              console.warn(`[PDF Image Extraction] poppler-utils (pdfimages) failed:`, pdfImagesError.message);
+            }
+          } catch (checkError) {
+            console.log(`[PDF Image Extraction] poppler-utils (pdfimages) not available:`, checkError.message);
+          }
+        } catch (popplerError) {
+          console.warn(`[PDF Image Extraction] poppler-utils check failed:`, popplerError.message);
+        }
+      }
+      
+      // Method 2: Try PDF.js + Canvas as fallback
+      if (usePdfImages) {
+        console.log(`[PDF Image Extraction] Checking if PDF.js + Canvas are available...`);
+        try {
+          const pdfJsAvailable = await this.checkPdfJsCanvasAvailable();
+          console.log(`[PDF Image Extraction] PDF.js + Canvas available: ${pdfJsAvailable}`);
+          if (pdfJsAvailable) {
+            console.log(`[PDF Image Extraction] Using PDF.js + Canvas for extraction (fallback)...`);
+            const extractedImageFiles = await this.extractImagesUsingPdfJs(pdfFilePath, outputDir);
+            
+            // Validate all extracted images with Sharp - only keep valid ones
+            const validImageFiles = [];
+            for (const imgPath of extractedImageFiles) {
+              try {
+                const metadata = await sharp(imgPath).metadata();
+                if (metadata.width && metadata.height && metadata.width > 0 && metadata.height > 0) {
+                  validImageFiles.push(imgPath);
+                } else {
+                  console.warn(`[PDF Image Extraction] Invalid image, deleting: ${imgPath}`);
+                  await fs.unlink(imgPath).catch(() => {});
+                }
+              } catch (sharpError) {
+                console.warn(`[PDF Image Extraction] Sharp validation failed, deleting: ${imgPath}`, sharpError.message);
+                await fs.unlink(imgPath).catch(() => {});
+              }
+            }
+            
+            if (validImageFiles.length > 0) {
+              const extractedImageFiles = validImageFiles;
               // Get PDF page count
               const pdfBytes = await fs.readFile(pdfFilePath);
               const pdfDoc = await PDFDocument.load(pdfBytes);

@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS pdf_documents (
     has_multi_column BOOLEAN DEFAULT FALSE,
     scanned_pages_count INT DEFAULT 0,
     digital_pages_count INT DEFAULT 0,
+    layout_type ENUM('REFLOWABLE', 'FIXED_LAYOUT') NOT NULL DEFAULT 'REFLOWABLE',
     analysis_metadata TEXT,
     zip_file_name VARCHAR(500),
     zip_file_group_id VARCHAR(255),
@@ -129,6 +130,29 @@ CREATE TABLE IF NOT EXISTS audio_syncs (
     INDEX idx_pdf_document_id (pdf_document_id),
     INDEX idx_conversion_job_id (conversion_job_id),
     INDEX idx_page_number (page_number)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Kitaboo Zones table (for Fixed Layout EPUB zones)
+CREATE TABLE IF NOT EXISTS kitaboo_zones (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    job_id VARCHAR(64) DEFAULT NULL,
+    pdf_document_id BIGINT NOT NULL,
+    page_number INT NOT NULL,
+    zone_id VARCHAR(100) NOT NULL,
+    type VARCHAR(50),
+    x DOUBLE NOT NULL,
+    y DOUBLE NOT NULL,
+    width DOUBLE NOT NULL,
+    height DOUBLE NOT NULL,
+    reading_order INT,
+    content TEXT,
+    enrichment_type VARCHAR(50),
+    enrichment_value TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    FOREIGN KEY (pdf_document_id) REFERENCES pdf_documents(id) ON DELETE CASCADE,
+    INDEX idx_pdf_page (pdf_document_id, page_number),
+    INDEX idx_job_page (job_id, page_number)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 

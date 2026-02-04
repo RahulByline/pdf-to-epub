@@ -3432,10 +3432,10 @@ const SyncStudio = () => {
         audioFileName = audioData?.[0]?.audioFilePath?.split('/').pop() || `audio_${jobId}.mp3`;
       }
 
-      // CRITICAL FIX: Prepare sync blocks, filtering out unspoken content
+      // Prepare sync blocks based on dropdown Export Level (granularity) — only save blocks matching selected level
       const syncBlocks = [];
-      
-      // Helper function to check if content is unspoken
+      const currentGranularity = granularity || 'sentence';
+
       const isUnspoken = (id, text) => {
         const unspokenPatterns = [
           /toc/i, /table-of-contents/i, /contents/i,
@@ -3446,73 +3446,56 @@ const SyncStudio = () => {
         return unspokenPatterns.some(pattern => pattern.test(id) || pattern.test(text));
       };
 
-      // Add sentences (filter out unspoken content and SKIPPED blocks)
-      Object.entries(syncData.sentences).forEach(([id, data]) => {
-        // Skip SKIPPED blocks - they shouldn't be saved
-        if (data.status === 'SKIPPED') {
-          console.log(`[handleSave] Skipping SKIPPED sentence: ${id}`);
-          return;
-        }
-        
-        // CRITICAL: Only save blocks that have valid start and end timestamps
-        // This ensures manual sync data is included (it has start/end) but unsynced blocks are excluded
-        if (data.start === undefined || data.end === undefined || data.start === null || data.end === null) {
-          console.log(`[handleSave] Skipping sentence without timestamps: ${id}`);
-          return;
-        }
-        
-        if (isUnspoken(id, data.text || '')) {
-          console.log(`[handleSave] Excluding unspoken sentence from save: ${id}`);
-          return; // Skip unspoken content
-        }
-        
-        syncBlocks.push({
-          id,
-          text: data.text,
-          type: 'sentence',
-          shouldRead: true,
-          start: data.start,
-          end: data.end,
-          pageNumber: data.pageNumber || 1,
-          granularity: 'sentence'
-        });
-      });
+      const matchesGranularityForSave = (id, type) => {
+        const t = type || (id.includes('_w') ? 'word' : id.includes('_s') ? 'sentence' : 'paragraph');
+        if (currentGranularity === 'word') return t === 'word';
+        if (currentGranularity === 'sentence') return t === 'sentence';
+        if (currentGranularity === 'paragraph') return t === 'paragraph';
+        return t === 'sentence' || t === 'paragraph';
+      };
 
-      // Add words (filter out unspoken content and SKIPPED blocks)
-      Object.entries(syncData.words).forEach(([id, data]) => {
-        // Skip SKIPPED blocks - they shouldn't be saved
-        if (data.status === 'SKIPPED') {
-          console.log(`[handleSave] Skipping SKIPPED word: ${id}`);
-          return;
-        }
-        
-        // CRITICAL: Only save blocks that have valid start and end timestamps
-        // This ensures manual sync data is included (it has start/end) but unsynced blocks are excluded
-        if (data.start === undefined || data.end === undefined || data.start === null || data.end === null) {
-          console.log(`[handleSave] Skipping word without timestamps: ${id}`);
-          return;
-        }
-        
-        if (isUnspoken(id, data.text || '')) {
-          console.log(`[handleSave] Excluding unspoken word from save: ${id}`);
-          return; // Skip unspoken content
-        }
-        
-        // CRITICAL FIX: Find parent sentence by matching parentId to sentence.id
-        const parentSentence = Object.values(syncData.sentences).find(s => s.id === data.parentId);
-        const pageNumber = parentSentence?.pageNumber || data.pageNumber || 1;
-        
-        syncBlocks.push({
-          id,
-          text: data.text,
-          type: 'word',
-          shouldRead: true,
-          start: data.start,
-          end: data.end,
-          pageNumber: pageNumber,
-          granularity: 'word'
+      // Add sentences only when Export Level is sentence or paragraph
+      if (currentGranularity === 'sentence' || currentGranularity === 'paragraph') {
+        Object.entries(syncData.sentences).forEach(([id, data]) => {
+          if (data.status === 'SKIPPED') return;
+          if (data.start == null || data.end == null) return;
+          if (isUnspoken(id, data.text || '')) return;
+          const el = parsedElements.find(e => e.id === id);
+          const type = el?.type || (id.includes('_s') ? 'sentence' : 'paragraph');
+          if (!matchesGranularityForSave(id, type)) return;
+          syncBlocks.push({
+            id,
+            text: data.text,
+            type: type,
+            shouldRead: true,
+            start: data.start,
+            end: data.end,
+            pageNumber: data.pageNumber || 1,
+            granularity: currentGranularity
+          });
         });
-      });
+      }
+
+      // Add words only when Export Level is word
+      if (currentGranularity === 'word') {
+        Object.entries(syncData.words).forEach(([id, data]) => {
+          if (data.status === 'SKIPPED') return;
+          if (data.start == null || data.end == null) return;
+          if (isUnspoken(id, data.text || '')) return;
+          const parentSentence = Object.values(syncData.sentences).find(s => s.id === data.parentId);
+          const pageNumber = parentSentence?.pageNumber || data.pageNumber || 1;
+          syncBlocks.push({
+            id,
+            text: data.text,
+            type: 'word',
+            shouldRead: true,
+            start: data.start,
+            end: data.end,
+            pageNumber: pageNumber,
+            granularity: currentGranularity
+          });
+        });
+      }
 
       // Ensure playback speed is a valid number
       const speedToSave = parseFloat(playbackSpeed) || 1.0;
@@ -3840,6 +3823,18 @@ const SyncStudio = () => {
                 <input type="file" accept="audio/*" onChange={handleAudioUpload} hidden />
               </label>
               
+              <label className="export-level-label" title="TTS and sync use this level (word / sentence / paragraph)">
+                Export Level
+                <select
+                  value={granularity}
+                  onChange={(e) => setGranularity(e.target.value)}
+                  className="export-level-select"
+                >
+                  <option value="word">Word</option>
+                  <option value="sentence">Sentence</option>
+                  <option value="paragraph">Paragraph</option>
+                </select>
+              </label>
               <div className="tts-controls">
                 <select 
                   value={selectedVoice} 
@@ -4200,15 +4195,6 @@ const SyncStudio = () => {
               />
               <span><HiOutlineVolumeUp size={16} style={{ marginRight: '4px', verticalAlign: 'middle' }} /> Scrub on Drag</span>
             </label>
-
-            <div className="granularity-selector">
-              <span>Export Level:</span>
-              <select value={granularity} onChange={(e) => setGranularity(e.target.value)}>
-                <option value="word">Word</option>
-                <option value="sentence">Sentence</option>
-                <option value="paragraph">Paragraph</option>
-              </select>
-            </div>
           </div>
         </main>
 

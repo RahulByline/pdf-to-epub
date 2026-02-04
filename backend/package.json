@@ -9,7 +9,11 @@
     "dev": "nodemon server.js",
     "stop-port": "powershell -ExecutionPolicy Bypass -File ./stop-port.ps1",
     "test": "echo \"Error: no test specified\" && exit 1",
-    "install-all": "node scripts/run-install-all.cjs"
+    "install-all": "node scripts/run-install-all.cjs",
+    "init-db": "node scripts/init-database.js",
+    "migrate:add-layout-type": "node scripts/migrate-add-layout-type.js",
+    "migrate:kitaboo": "node update_db_kitaboo.js",
+    "check-poppler": "node scripts/check-poppler.js"
   },
   "keywords": [
     "pdf",
@@ -41,7 +45,6 @@
     "mysql2": "^3.6.5",
     "pdf-lib": "^1.17.1",
     "pdf-parse": "^1.1.1",
-    "pdf-poppler": "^0.2.3",
     "pdfjs-dist": "^5.4.449",
     "puppeteer": "^24.32.0",
     "sharp": "^0.34.5",

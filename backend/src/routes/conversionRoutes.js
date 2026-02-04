@@ -704,6 +704,118 @@ router.options('/:jobId/images/:fileName', (req, res) => {
   res.status(204).send();
 });
 
+// GET /api/conversions/:jobId/images/diagnostics - Get diagnostic information about images
+router.get('/:jobId/images/diagnostics', async (req, res) => {
+  try {
+    const jobId = parseInt(req.params.jobId);
+    const htmlIntermediateDir = getHtmlIntermediateDir();
+    const jobImagesDir = path.join(htmlIntermediateDir, `job_${jobId}_images`);
+    
+    const diagnostics = {
+      jobId,
+      imagesDir: jobImagesDir,
+      dirExists: false,
+      totalFiles: 0,
+      imageFiles: [],
+      errors: [],
+      summary: {}
+    };
+    
+    try {
+      await fs.access(jobImagesDir);
+      diagnostics.dirExists = true;
+      
+      const files = await fs.readdir(jobImagesDir);
+      diagnostics.totalFiles = files.length;
+      
+      const imageFiles = files.filter(f => /\.(jpg|jpeg|png|gif|webp)$/i.test(f));
+      
+      // Import sharp for image validation
+      const sharp = (await import('sharp')).default;
+      
+      for (const fileName of imageFiles) {
+        const imagePath = path.join(jobImagesDir, fileName);
+        const fileInfo = {
+          fileName,
+          path: imagePath,
+          exists: false,
+          size: 0,
+          isValid: false,
+          format: null,
+          width: null,
+          height: null,
+          magicBytes: null,
+          error: null,
+          url: `/api/conversions/${jobId}/images/${fileName}`
+        };
+        
+        try {
+          const stats = await fs.stat(imagePath);
+          fileInfo.exists = true;
+          fileInfo.size = stats.size;
+          
+          // Read first bytes for magic number check
+          const buffer = await fs.readFile(imagePath);
+          const firstBytes = Array.from(buffer.slice(0, 12)).map(b => '0x' + b.toString(16).padStart(2, '0').toUpperCase());
+          fileInfo.magicBytes = firstBytes.join(' ');
+          
+          // Check magic bytes
+          const isJpeg = buffer[0] === 0xFF && buffer[1] === 0xD8;
+          const isPng = buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4E && buffer[3] === 0x47;
+          const isGif = buffer[0] === 0x47 && buffer[1] === 0x49 && buffer[2] === 0x46;
+          const isWebp = buffer.length >= 12 && buffer[8] === 0x57 && buffer[9] === 0x45 && buffer[10] === 0x42 && buffer[11] === 0x50;
+          
+          if (isJpeg) fileInfo.format = 'jpeg';
+          else if (isPng) fileInfo.format = 'png';
+          else if (isGif) fileInfo.format = 'gif';
+          else if (isWebp) fileInfo.format = 'webp';
+          
+          // Try to validate with sharp
+          try {
+            const metadata = await sharp(buffer).metadata();
+            fileInfo.isValid = true;
+            fileInfo.width = metadata.width;
+            fileInfo.height = metadata.height;
+            if (!fileInfo.format) fileInfo.format = metadata.format;
+          } catch (sharpError) {
+            fileInfo.error = `Sharp validation failed: ${sharpError.message}`;
+            // Still mark as valid if magic bytes match
+            if (fileInfo.format) {
+              fileInfo.isValid = true;
+            }
+          }
+          
+        } catch (fileError) {
+          fileInfo.error = fileError.message;
+          diagnostics.errors.push(`Error checking ${fileName}: ${fileError.message}`);
+        }
+        
+        diagnostics.imageFiles.push(fileInfo);
+      }
+      
+      // Summary
+      diagnostics.summary = {
+        total: diagnostics.imageFiles.length,
+        valid: diagnostics.imageFiles.filter(f => f.isValid).length,
+        invalid: diagnostics.imageFiles.filter(f => !f.isValid).length,
+        empty: diagnostics.imageFiles.filter(f => f.size === 0).length,
+        totalSize: diagnostics.imageFiles.reduce((sum, f) => sum + f.size, 0),
+        formats: diagnostics.imageFiles.reduce((acc, f) => {
+          acc[f.format || 'unknown'] = (acc[f.format || 'unknown'] || 0) + 1;
+          return acc;
+        }, {})
+      };
+      
+    } catch (dirError) {
+      diagnostics.errors.push(`Directory access error: ${dirError.message}`);
+    }
+    
+    return successResponse(res, diagnostics);
+  } catch (error) {
+    return errorResponse(res, error.message, 500);
+  }
+});
+
 // GET /api/conversions/:jobId/images/:fileName - Get a specific image file
 router.get('/:jobId/images/:fileName', async (req, res) => {
   try {
@@ -720,8 +832,29 @@ router.get('/:jobId/images/:fileName', async (req, res) => {
     const imagePath = path.join(jobImagesDir, fileName);
     
     try {
+      // Check if file exists
       await fs.access(imagePath);
+      
+      // Read and validate file
       const imageBuffer = await fs.readFile(imagePath);
+      
+      // Check if file is empty or too small to be a valid image
+      if (imageBuffer.length === 0) {
+        console.error(`[Image Route] Image file is empty: ${imagePath}`);
+        return notFoundResponse(res, `Image file ${fileName} is empty or corrupted`);
+      }
+      
+      // Validate it's actually an image by checking magic bytes
+      const isValidImage = 
+        (imageBuffer[0] === 0xFF && imageBuffer[1] === 0xD8) || // JPEG
+        (imageBuffer[0] === 0x89 && imageBuffer[1] === 0x50 && imageBuffer[2] === 0x4E && imageBuffer[3] === 0x47) || // PNG
+        (imageBuffer[0] === 0x47 && imageBuffer[1] === 0x49 && imageBuffer[2] === 0x46) || // GIF
+        (imageBuffer[8] === 0x57 && imageBuffer[9] === 0x45 && imageBuffer[10] === 0x42 && imageBuffer[11] === 0x50); // WEBP
+      
+      if (!isValidImage && imageBuffer.length > 4) {
+        console.warn(`[Image Route] File may not be a valid image: ${fileName} (first bytes: ${Array.from(imageBuffer.slice(0, 4)).map(b => '0x' + b.toString(16)).join(', ')})`);
+        // Still try to serve it, but log the warning
+      }
       
       // Determine content type
       const ext = path.extname(fileName).toLowerCase();
@@ -731,15 +864,22 @@ router.get('/:jobId/images/:fileName', async (req, res) => {
       else if (ext === '.webp') contentType = 'image/webp';
       
       res.setHeader('Content-Type', contentType);
+      res.setHeader('Content-Length', imageBuffer.length);
       res.setHeader('Cache-Control', 'public, max-age=31536000'); // Cache for 1 year
       res.setHeader('Access-Control-Allow-Origin', '*'); // Allow CORS for images
       res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
       return res.send(imageBuffer);
     } catch (fileError) {
-      return notFoundResponse(res, `Image file ${fileName} not found`);
+      console.error(`[Image Route] Error serving image ${fileName} for job ${jobId}:`, fileError.message);
+      console.error(`[Image Route] Image path: ${imagePath}`);
+      if (fileError.code === 'ENOENT') {
+        return notFoundResponse(res, `Image file ${fileName} not found at ${jobImagesDir}`);
+      }
+      return errorResponse(res, `Error reading image file: ${fileError.message}`, 500);
     }
   } catch (error) {
+    console.error(`[Image Route] Unexpected error:`, error);
     return errorResponse(res, error.message, 500);
   }
 });

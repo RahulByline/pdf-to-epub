@@ -49,6 +49,8 @@ export const conversionService = {
   
   deleteConversionJob: (jobId) => api.delete(`/conversions/${jobId}`),
   
+  deleteFxlJob: (jobId) => api.delete(`/kitaboo/job/${jobId}`),
+  
   getEpubSections: (jobId) =>
     api.get(`/conversions/${jobId}/epub-sections`).then(res => res.data.data),
   

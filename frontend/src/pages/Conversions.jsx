@@ -12,8 +12,6 @@ const Conversions = () => {
   const [statusFilter, setStatusFilter] = useState('all');
   const [pdfThumbnails, setPdfThumbnails] = useState({});
   const [viewMode, setViewMode] = useState('card'); // 'card' or 'list'
-  const [showFormatModal, setShowFormatModal] = useState(false);
-  const [selectedJobId, setSelectedJobId] = useState(null);
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -165,17 +163,21 @@ const Conversions = () => {
     }
   };
 
-  const handleDelete = async (jobId) => {
+  const handleDelete = async (jobId, jobType = 'REFLOW') => {
     // Confirm deletion
     const confirmed = window.confirm(
-      `Are you sure you want to permanently delete Job #${jobId}?\n\nThis action cannot be undone and will delete:\n- The conversion job\n- Associated EPUB files\n- Audio sync data`
+      `Are you sure you want to permanently delete Job #${jobId}?\n\nThis action cannot be undone and will delete:\n- The conversion job\n- Associated EPUB files\n- Audio sync data${jobType === 'FXL' ? '\n- Zone data\n- Intermediate files' : ''}`
     );
     
     if (!confirmed) return;
 
     try {
       setError(''); // Clear previous errors
-      await conversionService.deleteConversionJob(jobId);
+      if (jobType === 'FXL') {
+        await conversionService.deleteFxlJob(jobId);
+      } else {
+        await conversionService.deleteConversionJob(jobId);
+      }
       // Remove from local state immediately for better UX
       setConversions(prev => prev.filter(job => job.id !== jobId));
     } catch (err) {
@@ -196,29 +198,8 @@ const Conversions = () => {
   };
 
   const handleImageEditorClick = (jobId) => {
-    setSelectedJobId(jobId);
-    setShowFormatModal(true);
-  };
-
-  const handleFormatSelection = (format) => {
-    if (!selectedJobId) return;
-    
-    setShowFormatModal(false);
-    
-    if (format === 'reflowable') {
-      // Navigate to image editor (current behavior)
-      navigate(`/epub-image-editor/${selectedJobId}`);
-    } else if (format === 'fixed-layout') {
-      // Navigate to fixed layout image editor (to be implemented)
-      navigate(`/epub-image-editor/${selectedJobId}?layout=fixed`);
-    }
-    
-    setSelectedJobId(null);
-  };
-
-  const handleCloseModal = () => {
-    setShowFormatModal(false);
-    setSelectedJobId(null);
+    // Directly navigate to the reflowable EPUB image editor for this job
+    navigate(`/epub-image-editor/${jobId}`);
   };
 
   if (loading && conversions.length === 0) {
@@ -451,9 +432,8 @@ const Conversions = () => {
                       Live
                     </span>
                   )}
-                  {job.jobType !== 'FXL' && (
                   <button
-                    onClick={() => handleDelete(job.id)}
+                    onClick={() => handleDelete(job.id, job.jobType)}
                     style={{
                       padding: '6px 10px',
                       border: 'none',
@@ -479,7 +459,6 @@ const Conversions = () => {
                   >
                     <HiOutlineTrash size={18} />
                   </button>
-                  )}
                 </div>
               </div>
 
@@ -715,9 +694,8 @@ const Conversions = () => {
                     {job.status === 'PENDING' && (
                       <span style={{ color: '#666', fontSize: '14px' }}>Waiting...</span>
                     )}
-                    {job.jobType !== 'FXL' && (
                     <button
-                      onClick={() => handleDelete(job.id)}
+                      onClick={() => handleDelete(job.id, job.jobType)}
                       className="btn btn-danger"
                       style={{ 
                         marginLeft: '8px', 
@@ -732,7 +710,6 @@ const Conversions = () => {
                       <HiOutlineTrash size={14} />
                       Delete
                     </button>
-                    )}
                   </td>
                 </tr>
               ))}
@@ -741,134 +718,6 @@ const Conversions = () => {
         </div>
       )}
 
-      {/* Format Selection Modal */}
-      {showFormatModal && (
-        <div
-          style={{
-            position: 'fixed',
-            top: 0,
-            left: 0,
-            right: 0,
-            bottom: 0,
-            backgroundColor: 'rgba(0, 0, 0, 0.5)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 1000
-          }}
-          onClick={handleCloseModal}
-        >
-          <div
-            style={{
-              backgroundColor: '#fff',
-              borderRadius: '12px',
-              padding: '32px',
-              maxWidth: '500px',
-              width: '90%',
-              boxShadow: '0 4px 20px rgba(0, 0, 0, 0.15)',
-              position: 'relative'
-            }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <h2 style={{ margin: '0 0 24px 0', fontSize: '24px', fontWeight: '600', color: '#212121' }}>
-              Select EPUB Format
-            </h2>
-            <p style={{ margin: '0 0 24px 0', fontSize: '14px', color: '#666' }}>
-              Choose the format for your EPUB conversion:
-            </p>
-            
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginBottom: '24px' }}>
-              <button
-                onClick={() => handleFormatSelection('reflowable')}
-                style={{
-                  padding: '16px 20px',
-                  border: '2px solid #4caf50',
-                  borderRadius: '8px',
-                  backgroundColor: '#f1f8f4',
-                  color: '#212121',
-                  cursor: 'pointer',
-                  fontSize: '16px',
-                  fontWeight: '500',
-                  textAlign: 'left',
-                  transition: 'all 0.2s ease',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '4px'
-                }}
-                onMouseEnter={(e) => {
-                  e.target.style.backgroundColor = '#e8f5e9';
-                  e.target.style.borderColor = '#4caf50';
-                }}
-                onMouseLeave={(e) => {
-                  e.target.style.backgroundColor = '#f1f8f4';
-                  e.target.style.borderColor = '#4caf50';
-                }}
-              >
-                <span style={{ fontWeight: '600', color: '#4caf50' }}>Reflowable</span>
-                <span style={{ fontSize: '13px', color: '#666' }}>
-                  Text flows and adapts to screen size. Best for text-heavy content.
-                </span>
-              </button>
-
-              <button
-                onClick={() => handleFormatSelection('fixed-layout')}
-                style={{
-                  padding: '16px 20px',
-                  border: '2px solid #2196f3',
-                  borderRadius: '8px',
-                  backgroundColor: '#f3f7fb',
-                  color: '#212121',
-                  cursor: 'pointer',
-                  fontSize: '16px',
-                  fontWeight: '500',
-                  textAlign: 'left',
-                  transition: 'all 0.2s ease',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '4px'
-                }}
-                onMouseEnter={(e) => {
-                  e.target.style.backgroundColor = '#e3f2fd';
-                  e.target.style.borderColor = '#2196f3';
-                }}
-                onMouseLeave={(e) => {
-                  e.target.style.backgroundColor = '#f3f7fb';
-                  e.target.style.borderColor = '#2196f3';
-                }}
-              >
-                <span style={{ fontWeight: '600', color: '#2196f3' }}>Fixed Layout</span>
-                <span style={{ fontSize: '13px', color: '#666' }}>
-                  Preserves exact page layout. Best for image-heavy or design-focused content.
-                </span>
-              </button>
-            </div>
-
-            <button
-              onClick={handleCloseModal}
-              style={{
-                padding: '10px 20px',
-                border: '1px solid #e0e0e0',
-                borderRadius: '6px',
-                backgroundColor: '#fff',
-                color: '#666',
-                cursor: 'pointer',
-                fontSize: '14px',
-                fontWeight: '500',
-                width: '100%',
-                transition: 'all 0.2s ease'
-              }}
-              onMouseEnter={(e) => {
-                e.target.style.backgroundColor = '#f5f5f5';
-              }}
-              onMouseLeave={(e) => {
-                e.target.style.backgroundColor = '#fff';
-              }}
-            >
-              Cancel
-            </button>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

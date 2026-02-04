@@ -93,5 +93,10 @@ export const kitabooFxlJobStore = {
     };
     jobsByJobId.set(String(jobId), job);
     return job;
+  },
+
+  /** Remove a job from the in-memory store */
+  remove(jobId) {
+    jobsByJobId.delete(String(jobId));
   }
 };

@@ -680,5 +680,60 @@ router.put('/sync-studio/:jobId', async (req, res) => {
   }
 });
 
+/**
+ * DELETE /api/kitaboo/job/:jobId
+ * Delete an FXL conversion job and all associated data:
+ * - Remove from in-memory store
+ * - Delete zones from database
+ * - Delete intermediate files (html_intermediate/kitaboo_${jobId})
+ * - Delete output EPUB files (epub_output/fxl_${jobId})
+ */
+router.delete('/job/:jobId', async (req, res) => {
+  try {
+    const { jobId } = req.params;
+    
+    // Remove from in-memory store
+    kitabooFxlJobStore.remove(jobId);
+    
+    // Delete zones from database
+    try {
+      await KitabooZoneModel.deleteZonesByJobId(jobId);
+      console.log(`[KitabooRoute] Deleted zones for job ${jobId}`);
+    } catch (dbError) {
+      console.warn(`[KitabooRoute] Error deleting zones from DB:`, dbError.message);
+    }
+    
+    // Delete intermediate files
+    const intermediateDir = path.join(getHtmlIntermediateDir(), `kitaboo_${jobId}`);
+    try {
+      await fs.rm(intermediateDir, { recursive: true, force: true });
+      console.log(`[KitabooRoute] Deleted intermediate directory: ${intermediateDir}`);
+    } catch (fsError) {
+      if (fsError.code !== 'ENOENT') {
+        console.warn(`[KitabooRoute] Error deleting intermediate directory:`, fsError.message);
+      }
+    }
+    
+    // Delete output EPUB files
+    const outputDir = path.join(getEpubOutputDir(), `fxl_${jobId}`);
+    try {
+      await fs.rm(outputDir, { recursive: true, force: true });
+      console.log(`[KitabooRoute] Deleted output directory: ${outputDir}`);
+    } catch (fsError) {
+      if (fsError.code !== 'ENOENT') {
+        console.warn(`[KitabooRoute] Error deleting output directory:`, fsError.message);
+      }
+    }
+    
+    return successResponse(res, { 
+      jobId, 
+      message: `FXL job ${jobId} and all associated data deleted successfully` 
+    });
+  } catch (error) {
+    console.error('[KitabooRoute] Delete job error:', error);
+    return errorResponse(res, error.message, 500);
+  }
+});
+
 export default router;
 

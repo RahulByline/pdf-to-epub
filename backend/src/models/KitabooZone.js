@@ -169,5 +169,13 @@ export class KitabooZoneModel {
     if (rows.length === 0) return null;
     return { jobId: String(rows[0].job_id), pdfId: rows[0].pdf_document_id };
   }
+
+  /** Delete all zones for a specific job ID */
+  static async deleteZonesByJobId(jobId) {
+    await pool.execute(
+      'DELETE FROM kitaboo_zones WHERE job_id = ?',
+      [String(jobId)]
+    );
+  }
 }
 
